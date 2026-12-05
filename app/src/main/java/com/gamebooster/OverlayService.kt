@@ -28,6 +28,12 @@ class OverlayService : Service() {
     private lateinit var bLp: WindowManager.LayoutParams
     private var logo: LogoView? = null
     private var panel: LinearLayout? = null
+    private class Side(val left: Boolean, val handle: EdgeHandle, val col: LinearLayout, val scroll: ScrollView, val root: LinearLayout, val lp: WindowManager.LayoutParams) {
+        var open = false
+        var offY = 0
+    }
+    private var sideL: Side? = null
+    private var sideR: Side? = null
     private val resSteps = intArrayOf(100, 85, 70, 50)
     private var resIdx = 0
     private val briSteps = intArrayOf(30, 60, 100)
@@ -91,7 +97,7 @@ class OverlayService : Service() {
     }
 
     /** Arrasta a janela [target] ao mexer em [v]; um toque sem arrastar chama [onTap]. */
-    private fun drag(v: View, target: View, p: WindowManager.LayoutParams, kx: String, ky: String, canDrag: () -> Boolean = { true }, onTap: () -> Unit) {
+    private fun drag(v: View, target: View, p: WindowManager.LayoutParams, kx: String, ky: String, canDrag: () -> Boolean = { true }, lockX: Boolean = false, onTap: () -> Unit) {
         var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
         v.setOnTouchListener { _, e ->
             when (e.action) {
@@ -99,9 +105,9 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
                     if ((abs(dx) > 10 || abs(dy) > 10) && canDrag()) moved = true
-                    if (moved) { p.x = ox + dx; p.y = oy + dy; wm.updateViewLayout(target, p) }
+                    if (moved) { if (!lockX) p.x = ox + dx; p.y = oy + dy; wm.updateViewLayout(target, p) }
                 }
-                MotionEvent.ACTION_UP -> if (moved) { pf.set(kx, p.x); pf.set(ky, p.y) } else onTap()
+                MotionEvent.ACTION_UP -> if (moved) { if (!lockX) pf.set(kx, p.x); pf.set(ky, p.y) } else onTap()
             }
             true
         }
@@ -112,8 +118,9 @@ class OverlayService : Service() {
         wm = getSystemService(WindowManager::class.java); pf = Prefs(this); pm = getSystemService(PowerManager::class.java)
         baseColor = Prefs.COLORS[pf.int("color", 0)]
         if (pf.on("opt_monitor")) showMonitor()
-        if (pf.on("opt_bubble")) showBubble()
-        clampAll()
+        if (pf.on("opt_bubble", false)) showBubble()
+        if (pf.on("opt_sides")) { sideL = showSide(true); sideR = showSide(false) }
+        clampAll(); clampSides()
         if (pf.on("opt_wifi")) try {
             val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
             wl = applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, "gb").also { it.acquire() }
@@ -138,7 +145,7 @@ class OverlayService : Service() {
             background = GradientDrawable().apply { setColor(Color.argb(238, 13, 13, 18)); cornerRadius = dp(14).toFloat() }
             setPadding(dp(12), dp(10), dp(12), dp(12))
         }
-        val b = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(l, LinearLayout.LayoutParams(dp(56), dp(56))); addView(panel) }
+        val b = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(l, LinearLayout.LayoutParams(dp(56), dp(56))); addView(panel, LinearLayout.LayoutParams(dp(320), -2)) }
         bubble = b; bLp = params(pf.int("bx", 20), pf.int("by", 320), true)
         // Toque fora do painel aberto fecha o painel.
         b.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_OUTSIDE && panel?.visibility == View.VISIBLE) togglePanel(); false }
@@ -159,11 +166,11 @@ class OverlayService : Service() {
             val nx = bLp.x.coerceIn(0, maxOf(0, w - maxOf(pw, dp(56))))
             val ny = if (up) (bLp.y - ph).coerceAtLeast(0) else bLp.y
             offX = nx - bLp.x; offY = ny - bLp.y; bLp.x = nx; bLp.y = ny
-            if (up) { b.addView(pn); b.addView(l, size()) } else { b.addView(l, size()); b.addView(pn) }
+            if (up) { b.addView(pn, LinearLayout.LayoutParams(dp(320), -2)); b.addView(l, size()) } else { b.addView(l, size()); b.addView(pn, LinearLayout.LayoutParams(dp(320), -2)) }
             pn.visibility = View.VISIBLE
         } else {
             bLp.x -= offX; bLp.y -= offY; offX = 0; offY = 0
-            b.addView(l, size()); b.addView(pn); pn.visibility = View.GONE
+            b.addView(l, size()); b.addView(pn, LinearLayout.LayoutParams(dp(320), -2)); pn.visibility = View.GONE
         }
         wm.updateViewLayout(b, bLp)
     }
@@ -178,29 +185,104 @@ class OverlayService : Service() {
     private fun rowOf(vararg v: View) = LinearLayout(this).apply {
         v.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }) } }
 
+    /** Atalhos disponíveis (respeitam as escolhas feitas na aba Monitor). */
+    private fun action(key: String): View? {
+        if (!pf.on(key)) return null
+        return when (key) {
+            "qa_ping" -> chip("Ping", false) { Thread { toast("Ping: " + Booster.ping(Prefs.HOSTS[pf.int("pinghost", 0)], 3)) }.start() }
+            "qa_cache" -> chip("Cache", false) { Thread { toast(Booster.clearCaches()) }.start() }
+            "qa_ram" -> chip("RAM", false) { Thread { toast(Booster.kill(this, pkg)) }.start() }
+            "qa_shot" -> chip("Captura", false) { shell(false) }
+            "qa_rec" -> chip("Gravar", false) { shell(true) }
+            "qa_res" -> chip("Res ${resSteps[resIdx]}%", resIdx != 0) {
+                resIdx = (resIdx + 1) % resSteps.size; val v = resSteps[resIdx]
+                Thread { toast(Booster.setResolution(this, pf, v)); h.post { refresh() } }.start() }
+            "qa_bri" -> chip("Brilho ${briSteps[briIdx]}%", false) {
+                briIdx = (briIdx + 1) % briSteps.size; val v = briSteps[briIdx]
+                Thread { toast(Booster.setBrightness(pf, v)); h.post { refresh() } }.start() }
+            "qa_dnd" -> chip("Não perturbe", false) { Thread { toast(Booster.toggleDnd(this)) }.start() }
+            else -> null
+        }
+    }
+
+    private fun refresh() {
+        fillPanel(); sideL?.let { if (it.open) fillSide(it) }; sideR?.let { if (it.open) fillSide(it) }
+    }
+
+    private fun title(t: String) = TextView(this).apply {
+        text = t; textSize = 12f; setTextColor(Color.parseColor("#9A9AA5")); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(4), 0, 0, dp(4)) }
+
+    private fun modeChip(i: Int, act: Int) = chip(Booster.MODES[i].replace("Desempenho máximo", "Máximo"), act == i) {
+        Thread { val m = Booster.apply(this, pkg, i, pf); toast(m); h.post { refresh() } }.start() }
+
+    /** Painel do botão circular (opcional). */
     private fun fillPanel() {
         val pn = panel ?: return; pn.removeAllViews()
         val act = pf.int("active", pf.int("mode", 0))
-        pn.addView(TextView(this).apply { text = "MODOS DE OTIMIZAÇÃO"; textSize = 12f; setTextColor(Color.parseColor("#9A9AA5")); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(4), 0, 0, dp(4)) })
-        pn.addView(rowOf(*Booster.MODES.mapIndexed { i, n ->
-            chip(n.replace("Desempenho máximo", "Máximo"), act == i) {
-                Thread { val m = Booster.apply(this, pkg, i, pf); toast(m); h.post { fillPanel() } }.start() } }.toTypedArray()))
+        pn.addView(title("MODOS DE OTIMIZAÇÃO"))
+        pn.addView(rowOf(*Booster.MODES.indices.map { modeChip(it, act) }.toTypedArray()))
         val chips = ArrayList<View>()
-        fun add(key: String, c: View) { if (pf.on(key)) chips += c }
-        add("qa_ping", chip("Ping", false) { Thread { toast("Ping: " + Booster.ping(Prefs.HOSTS[pf.int("pinghost", 0)], 3)) }.start() })
-        add("qa_cache", chip("Cache", false) { Thread { toast(Booster.clearCaches()) }.start() })
-        add("qa_ram", chip("RAM", false) { Thread { toast(Booster.kill(this, pkg)) }.start() })
-        add("qa_shot", chip("Captura", false) { shell(false) })
-        add("qa_rec", chip("Gravar", false) { shell(true) })
-        add("qa_res", chip("Res ${resSteps[resIdx]}%", resIdx != 0) {
-            resIdx = (resIdx + 1) % resSteps.size; val v = resSteps[resIdx]
-            Thread { toast(Booster.setResolution(this, pf, v)); h.post { fillPanel() } }.start() })
-        add("qa_bri", chip("Brilho ${briSteps[briIdx]}%", false) {
-            briIdx = (briIdx + 1) % briSteps.size; val v = briSteps[briIdx]
-            Thread { toast(Booster.setBrightness(pf, v)); h.post { fillPanel() } }.start() })
-        add("qa_dnd", chip("Não perturbe", false) { Thread { toast(Booster.toggleDnd(this)) }.start() })
+        listOf("qa_ping", "qa_cache", "qa_ram", "qa_shot", "qa_rec", "qa_res", "qa_bri", "qa_dnd").forEach { action(it)?.let { c -> chips += c } }
         chips += chip("Fechar", false) { stopSelf() }
         chips.chunked(3).forEach { r -> pn.addView(rowOf(*r.toTypedArray())) }
+    }
+
+    // ---------- menus laterais com triângulo na borda ----------
+    private fun showSide(left: Boolean): Side {
+        val handle = EdgeHandle(this, left)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(12)) }
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false; visibility = View.GONE
+            background = GradientDrawable().apply { setColor(Color.argb(242, 13, 13, 18)); cornerRadius = dp(14).toFloat() }
+            addView(col) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val hp = LinearLayout.LayoutParams(dp(28), dp(80))
+        val sp = LinearLayout.LayoutParams(dp(220), -2)
+        if (left) { root.addView(scroll, sp); root.addView(handle, hp) } else { root.addView(handle, hp); root.addView(scroll, sp) }
+        val key = if (left) "ly" else "ry"
+        val lp = params(0, pf.int(key, resources.displayMetrics.heightPixels / 3), true).apply { gravity = (if (left) Gravity.START else Gravity.END) or Gravity.TOP }
+        val s = Side(left, handle, col, scroll, root, lp)
+        root.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_OUTSIDE && s.open) toggleSide(s); false }
+        wm.addView(root, lp)
+        drag(handle, root, lp, key, key, { !s.open }, true) { toggleSide(s) }
+        return s
+    }
+
+    private fun toggleSide(s: Side) {
+        val hh = resources.displayMetrics.heightPixels
+        if (!s.open) {
+            fillSide(s); s.scroll.visibility = View.VISIBLE
+            s.scroll.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val ph = minOf(s.scroll.measuredHeight, hh - dp(24)).coerceAtLeast(dp(80))
+            val ny = s.lp.y.coerceIn(0, maxOf(0, hh - ph))
+            s.offY = ny - s.lp.y; s.lp.y = ny; s.open = true; s.handle.open = true
+        } else {
+            s.lp.y -= s.offY; s.offY = 0; s.scroll.visibility = View.GONE; s.open = false; s.handle.open = false
+        }
+        wm.updateViewLayout(s.root, s.lp)
+    }
+
+    /** Esquerda: modos de desempenho (+ resolução e brilho). Direita: ferramentas. */
+    private fun fillSide(s: Side) {
+        val col = s.col; col.removeAllViews()
+        val act = pf.int("active", pf.int("mode", 0))
+        fun full(v: View) = col.addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        if (s.left) {
+            col.addView(title("DESEMPENHO"))
+            Booster.MODES.indices.forEach { full(modeChip(it, act)) }
+            listOf("qa_res", "qa_bri").forEach { k -> action(k)?.let { full(it) } }
+        } else {
+            col.addView(title("FERRAMENTAS"))
+            listOf("qa_ram", "qa_cache", "qa_ping", "qa_shot", "qa_rec", "qa_dnd").mapNotNull { action(it) }.chunked(2).forEach { r -> full(rowOf(*r.toTypedArray())) }
+            full(chip("Fechar", false) { stopSelf() })
+        }
+    }
+
+    private fun clampSides() {
+        val hh = resources.displayMetrics.heightPixels
+        for ((s, k) in listOf(sideL to "ly", sideR to "ry")) if (s != null && !s.open) {
+            s.lp.y = pf.int(k, hh / 3).coerceIn(0, maxOf(0, hh - dp(80))); wm.updateViewLayout(s.root, s.lp)
+        }
     }
 
     private fun shell(rec: Boolean) {
@@ -323,13 +405,14 @@ class OverlayService : Service() {
 
     override fun onConfigurationChanged(c: Configuration) {
         super.onConfigurationChanged(c)
-        h.postDelayed({ if (panel?.visibility == View.VISIBLE) togglePanel(); clampAll() }, 300)
+        h.postDelayed({ if (panel?.visibility == View.VISIBLE) togglePanel(); sideL?.let { if (it.open) toggleSide(it) }; sideR?.let { if (it.open) toggleSide(it) }; clampAll(); clampSides() }, 300)
     }
 
     private fun teardown() {
         job?.cancel(false); job = null
         Choreographer.getInstance().removeFrameCallback(frameCb); observing = false
         tv?.let { wm.removeView(it) }; tv = null
+        sideL?.let { wm.removeView(it.root) }; sideL = null; sideR?.let { wm.removeView(it.root) }; sideR = null
         bubble?.let { wm.removeView(it) }; bubble = null; panel = null; logo = null; offX = 0; offY = 0
         try { wl?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}; wl = null
         layer = null; last = ""; realFps = -1

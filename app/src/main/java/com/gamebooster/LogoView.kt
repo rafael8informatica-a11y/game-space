@@ -45,3 +45,21 @@ class LogoView(c: Context, private val animated: Boolean = true, private val dis
         fillP.color = Color.parseColor("#FFD45C"); cv.drawCircle(m, m, 7.5f * k, fillP)
     }
 }
+
+/** Triângulo na borda da tela (estilo Game Space). Aponta para dentro da tela quando fechado e para a borda quando o menu está aberto. */
+class EdgeHandle(c: Context, private val left: Boolean) : View(c) {
+    var open = false
+        set(v) { field = v; invalidate() }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(240, 228, 0, 43) }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FFD45C"); style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND }
+
+    override fun onDraw(cv: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        val toRight = left != open
+        val p = Path()
+        if (toRight) { p.moveTo(0f, 0f); p.lineTo(w, h / 2); p.lineTo(0f, h) } else { p.moveTo(w, 0f); p.lineTo(0f, h / 2); p.lineTo(w, h) }
+        p.close()
+        line.strokeWidth = w / 10f
+        cv.drawPath(p, fill); cv.drawPath(p, line)
+    }
+}

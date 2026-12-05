@@ -244,7 +244,8 @@ class MainActivity : android.app.Activity() {
             put(btn("Redefinir posição", false) { p.set("x", 20); p.set("y", 100) }, 8) }
         place(b, listOf(
             group("Janelas flutuantes", listOf(
-                Opt("opt_bubble", "Botão circular com a logo", "Modos de otimização, RAM, captura e gravação", true),
+                Opt("opt_sides", "Menus laterais (estilo Game Space)", "Triângulos nas bordas: esquerda = desempenho, direita = ferramentas", true),
+                Opt("opt_bubble", "Botão circular com a logo", "Painel com modos e atalhos", false),
                 Opt("opt_monitor", "Monitor de desempenho", "FPS, CPU, GPU, RAM e temperatura", true))),
             group("Atalhos do painel (botão circular)", listOf(
                 Opt("qa_ram", "Limpar RAM", "Limpeza de memória em um toque", true),
