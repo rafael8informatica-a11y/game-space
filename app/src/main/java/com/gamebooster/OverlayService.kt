@@ -2,6 +2,7 @@ package com.gamebooster
 import android.app.*
 import android.content.*
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.wifi.WifiManager
@@ -9,24 +10,29 @@ import android.os.*
 import android.view.*
 import android.widget.*
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
+/** Duas janelas flutuantes independentes: o monitor de desempenho (texto) e o botão circular com a logo (modos e atalhos). */
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
-    private lateinit var lp: WindowManager.LayoutParams
     private lateinit var pf: Prefs
     private lateinit var pm: PowerManager
-    private var box: LinearLayout? = null
     private var tv: TextView? = null
+    private var mLp: WindowManager.LayoutParams? = null
+    private var bubble: LinearLayout? = null
+    private lateinit var bLp: WindowManager.LayoutParams
+    private var logo: LogoView? = null
     private var panel: LinearLayout? = null
+    private var shift = 0
     private var wl: WifiManager.WifiLock? = null
     private var pkg: String? = null
     private var layer: String? = null
     private var baseColor = Color.WHITE
     private var last = ""
-    private var job: java.util.concurrent.ScheduledFuture<*>? = null
+    private var job: ScheduledFuture<*>? = null
     private var lastProbe = 0L
     private var lastClean = SystemClock.elapsedRealtime()
     private var hotSince = 0L
@@ -40,10 +46,9 @@ class OverlayService : Service() {
     private var pIdle = 0L
     private val h = Handler(Looper.getMainLooper())
     private val bg = Executors.newSingleThreadScheduledExecutor()
-    // Contagem de quadros da tela: só roda enquanto o FPS real do jogo não está disponível.
     private val frameCb = object : Choreographer.FrameCallback {
         override fun doFrame(t: Long) {
-            if (realFps >= 0 || !pf.on("m_fps")) { observing = false; return }
+            if (realFps >= 0 || !pf.on("m_fps") || tv == null) { observing = false; return }
             frames.incrementAndGet(); Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -62,6 +67,81 @@ class OverlayService : Service() {
         teardown(); show(); return START_NOT_STICKY
     }
 
+    // ---------- janelas ----------
+    private fun params(x: Int, y: Int): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (pf.on("opt_awake")) flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        return WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT)
+            .apply { gravity = Gravity.TOP or Gravity.START; this.x = x; this.y = y }
+    }
+
+    /** Arrasta a janela [target] ao mexer em [v]; um toque sem arrastar chama [onTap]. */
+    private fun drag(v: View, target: View, p: WindowManager.LayoutParams, kx: String, ky: String, onTap: () -> Unit) {
+        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+        v.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = p.x; oy = p.y; moved = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
+                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                    if (moved) { p.x = ox + dx; p.y = oy + dy; wm.updateViewLayout(target, p) }
+                }
+                MotionEvent.ACTION_UP -> if (moved) { pf.set(kx, p.x); pf.set(ky, p.y) } else onTap()
+            }
+            true
+        }
+    }
+
+    private fun show() {
+        if (tv != null || bubble != null) return
+        wm = getSystemService(WindowManager::class.java); pf = Prefs(this); pm = getSystemService(PowerManager::class.java)
+        baseColor = Prefs.COLORS[pf.int("color", 0)]
+        if (pf.on("opt_monitor")) showMonitor()
+        if (pf.on("opt_bubble")) showBubble()
+        if (pf.on("opt_wifi")) try {
+            val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            wl = applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, "gb").also { it.acquire() }
+        } catch (_: Exception) {}
+        job = bg.scheduleWithFixedDelay({ work() }, 0, 1, TimeUnit.SECONDS)
+    }
+
+    private fun showMonitor() {
+        val t = TextView(this).apply {
+            typeface = Typeface.MONOSPACE; textSize = pf.int("size", 12).toFloat(); setTextColor(baseColor)
+            background = GradientDrawable().apply { setColor(Color.argb(pf.int("alpha", 60) * 255 / 100, 0, 0, 0)); cornerRadius = dp(10).toFloat() }
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val p = params(pf.int("x", 20), pf.int("y", 100)); mLp = p; tv = t
+        wm.addView(t, p); drag(t, t, p, "x", "y") {}
+    }
+
+    private fun showBubble() {
+        val l = LogoView(this, false, true); logo = l
+        panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE; minimumWidth = dp(280)
+            background = GradientDrawable().apply { setColor(Color.argb(238, 13, 13, 18)); cornerRadius = dp(14).toFloat() }
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+        }
+        val b = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(l, LinearLayout.LayoutParams(dp(48), dp(48))); addView(panel) }
+        bubble = b; bLp = params(pf.int("bx", 20), pf.int("by", 320))
+        wm.addView(b, bLp); drag(l, b, bLp, "bx", "by") { togglePanel() }
+    }
+
+    private fun togglePanel() {
+        val pn = panel ?: return; val b = bubble ?: return; val l = logo ?: return
+        val open = pn.visibility != View.VISIBLE
+        if (open) {
+            fillPanel(); pn.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val up = bLp.y > resources.displayMetrics.heightPixels / 2
+            b.removeAllViews()
+            if (up) { b.addView(pn); b.addView(l, LinearLayout.LayoutParams(dp(48), dp(48))); shift = pn.measuredHeight; bLp.y -= shift }
+            else { b.addView(l, LinearLayout.LayoutParams(dp(48), dp(48))); b.addView(pn) }
+        } else if (shift != 0) { bLp.y += shift; shift = 0 }
+        pn.visibility = if (open) View.VISIBLE else View.GONE
+        if (!open) { b.removeAllViews(); b.addView(l, LinearLayout.LayoutParams(dp(48), dp(48))); b.addView(pn) }
+        wm.updateViewLayout(b, bLp)
+    }
+
     private fun chip(label: String, sel: Boolean, f: () -> Unit) = TextView(this).apply {
         text = label; setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER; maxLines = 1
         setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -75,6 +155,7 @@ class OverlayService : Service() {
     private fun fillPanel() {
         val pn = panel ?: return; pn.removeAllViews()
         val act = pf.int("active", pf.int("mode", 0))
+        pn.addView(TextView(this).apply { text = "MODOS DE OTIMIZAÇÃO"; textSize = 11f; setTextColor(Color.parseColor("#9A9AA5")); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(4), 0, 0, dp(4)) })
         pn.addView(rowOf(*Booster.MODES.mapIndexed { i, n ->
             chip(n.replace("Desempenho máximo", "Máximo"), act == i) {
                 Thread { val m = Booster.apply(this, pkg, i, pf); toast(m); h.post { fillPanel() } }.start() } }.toTypedArray()))
@@ -91,69 +172,23 @@ class OverlayService : Service() {
         Thread { toast(Booster.capture(rec)) }.start()
     }
 
-    private fun show() {
-        if (tv != null) return
-        wm = getSystemService(WindowManager::class.java); pf = Prefs(this); pm = getSystemService(PowerManager::class.java)
-        baseColor = Prefs.COLORS[pf.int("color", 0)]
-        tv = TextView(this).apply {
-            typeface = Typeface.MONOSPACE; textSize = pf.int("size", 12).toFloat(); setTextColor(baseColor)
-            background = GradientDrawable().apply { setColor(Color.argb(pf.int("alpha", 60) * 255 / 100, 0, 0, 0)); cornerRadius = dp(10).toFloat() }
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-        }
-        panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; visibility = View.GONE; minimumWidth = dp(300)
-            background = GradientDrawable().apply { setColor(Color.argb(238, 13, 13, 18)); cornerRadius = dp(14).toFloat() }
-            setPadding(dp(10), dp(8), dp(10), dp(10))
-        }
-        box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(tv); addView(panel) }
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        if (pf.on("opt_awake")) flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        lp = WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags,
-            android.graphics.PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = pf.int("x", 20); y = pf.int("y", 100) }
-
-        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
-        tv!!.setOnTouchListener { _, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (e.rawX - sx).toInt(); val dy = (e.rawY - sy).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
-                    if (moved) { lp.x = ox + dx; lp.y = oy + dy; wm.updateViewLayout(box, lp) }
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (moved) { pf.set("x", lp.x); pf.set("y", lp.y) }
-                    else {
-                        val open = panel!!.visibility != View.VISIBLE
-                        if (open) fillPanel()
-                        panel!!.visibility = if (open) View.VISIBLE else View.GONE; wm.updateViewLayout(box, lp)
-                    }
-                }
-            }
-            true
-        }
-        wm.addView(box, lp)
-        if (pf.on("opt_wifi")) try {
-            val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            wl = applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, "gb").also { it.acquire() }
-        } catch (_: Exception) {}
-        job = bg.scheduleWithFixedDelay({ work() }, 0, 1, TimeUnit.SECONDS)
-    }
-
-    /** Todo o trabalho pesado fica fora da thread principal; a tela só é atualizada quando o texto muda. */
+    // ---------- monitor ----------
     private fun work() {
         try {
-            if (!pm.isInteractive) return // tela apagada: não gasta nada
-            pollShell(); extras()
-            if (realFps < 0 && pf.on("m_fps") && !observing) h.post { observing = true; Choreographer.getInstance().postFrameCallback(frameCb) }
+            if (!pm.isInteractive) return
+            if (tv != null) {
+                pollShell()
+                if (realFps < 0 && pf.on("m_fps") && !observing) h.post { observing = true; Choreographer.getInstance().postFrameCallback(frameCb) }
+            }
+            extras()
             val t = build()
-            if (t != last) {
+            if (tv != null && t != last) {
                 last = t; val col = if (hot) Color.parseColor("#FF3B30") else baseColor
                 h.post { tv?.text = t; tv?.setTextColor(col) }
             }
         } catch (_: Exception) {}
     }
 
-    /** Uma única chamada de shell por ciclo: CPU, GPU e FPS real (só o que está ligado no monitor). */
     private fun pollShell() {
         val fps = pf.on("m_fps"); val cpu = pf.on("m_cpuload"); val gpu = pf.on("m_gpu")
         if (!Sh.ready() || !(fps || cpu || gpu)) { realFps = -1; cpuPct = -1; gpuPct = -1; return }
@@ -179,6 +214,25 @@ class OverlayService : Service() {
         val newest = ts.max(); realFps = ts.count { it > newest - 1_000_000_000L }
     }
 
+    private fun findLayer(pk: String) {
+        val now = SystemClock.elapsedRealtime(); if (now - lastProbe < 4000) return; lastProbe = now
+        val ls = Sh.exec("dumpsys SurfaceFlinger --list").lines().map { it.trim() }.filter { it.contains(pk) }
+        val cands = ls.sortedBy { if (it.startsWith("SurfaceView")) 0 else 1 }.flatMap { listOf(it, it.replace(" (BLAST)", "")) }.distinct().take(4)
+        for (c in cands) {
+            val o = Sh.exec("dumpsys SurfaceFlinger --latency '$c'").lines().drop(1)
+            if (o.any { (it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L).let { v -> v > 0 && v != Long.MAX_VALUE } }) { layer = c; return }
+        }
+    }
+
+    private fun extras() {
+        val now = SystemClock.elapsedRealtime()
+        if (pf.on("opt_autoclean", false) && now - lastClean >= 300_000) { lastClean = now; Booster.kill(this, pkg) }
+        if (pf.on("opt_thermal", false) && hot && pf.int("active", 0) == 1) {
+            if (hotSince == 0L) hotSince = now
+            else if (now - hotSince >= 30_000) { hotSince = 0; toast("Temperatura alta: voltando ao modo Equilíbrio"); Booster.apply(this, pkg, 0, pf) }
+        } else hotSince = 0
+    }
+
     private fun build(): String {
         val screenFps = frames.getAndSet(0)
         val l = ArrayList<String>(7)
@@ -201,32 +255,11 @@ class OverlayService : Service() {
             java.io.File("/sys/devices/system/cpu/cpu$it/cpufreq/scaling_cur_freq").readText().trim().toLong() / 1000 }
     } catch (e: Exception) { 0 }
 
-    /** Procura a camada do jogo no SurfaceFlinger testando as variações de nome até achar uma com dados. */
-    private fun findLayer(pk: String) {
-        val now = SystemClock.elapsedRealtime(); if (now - lastProbe < 4000) return; lastProbe = now
-        val ls = Sh.exec("dumpsys SurfaceFlinger --list").lines().map { it.trim() }.filter { it.contains(pk) }
-        val cands = ls.sortedBy { if (it.startsWith("SurfaceView")) 0 else 1 }.flatMap { listOf(it, it.replace(" (BLAST)", "")) }.distinct().take(4)
-        for (c in cands) {
-            val o = Sh.exec("dumpsys SurfaceFlinger --latency '$c'").lines().drop(1)
-            if (o.any { (it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L).let { v -> v > 0 && v != Long.MAX_VALUE } }) { layer = c; return }
-        }
-    }
-
-    /** Limpeza periódica de RAM e proteção térmica (opcionais). */
-    private fun extras() {
-        val now = SystemClock.elapsedRealtime()
-        if (pf.on("opt_autoclean", false) && now - lastClean >= 300_000) { lastClean = now; Booster.kill(this, pkg) }
-        if (pf.on("opt_thermal", false) && hot && pf.int("active", 0) == 1) {
-            if (hotSince == 0L) hotSince = now
-            else if (now - hotSince >= 30_000) { hotSince = 0; toast("Temperatura alta: voltando ao modo Equilíbrio"); Booster.apply(this, pkg, 0, pf) }
-        } else hotSince = 0
-    }
-
-    /** Remove a janela e libera recursos sem restaurar o sistema (usado ao reiniciar o monitor). */
     private fun teardown() {
         job?.cancel(false); job = null
         Choreographer.getInstance().removeFrameCallback(frameCb); observing = false
-        box?.let { wm.removeView(it) }; box = null; tv = null; panel = null
+        tv?.let { wm.removeView(it) }; tv = null
+        bubble?.let { wm.removeView(it) }; bubble = null; panel = null; logo = null; shift = 0
         try { wl?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}; wl = null
         layer = null; last = ""; realFps = -1
     }

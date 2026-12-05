@@ -49,41 +49,6 @@ class MainActivity : android.app.Activity() {
     }
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); render() }
 
-    /** Logo em código: hexágono com anel de LED RGB girando, como a ventoinha da RedMagic. */
-    private inner class Logo(c: android.content.Context) : View(c) {
-        private val hexP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = RED; strokeJoin = Paint.Join.ROUND }
-        private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val fillP = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val led = listOf("#FF2B2B", "#FFE14A", "#20E070", "#4AF0FF", "#2F6BFF", "#FF5CFF", "#FF2B2B").map { Color.parseColor(it) }.toIntArray()
-        private var s1: SweepGradient? = null
-        private var s2: SweepGradient? = null
-        private var ang = 0f
-        private val anim = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 3500; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
-            addUpdateListener { ang = it.animatedValue as Float; invalidate() } }
-        override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
-        override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
-        override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-            val m = w / 2f
-            s1 = SweepGradient(m, m, led, null)
-            s2 = SweepGradient(m, m, led.map { (0x5A shl 24) or (it and 0xFFFFFF) }.toIntArray(), null)
-        }
-        override fun onDraw(cv: Canvas) {
-            val k = width / 60f; val m = width / 2f
-            fun px(v: Float) = (v - 24) * k
-            hexP.strokeWidth = 5 * k
-            val hex = floatArrayOf(54f, 28f, 76.5f, 41f, 76.5f, 67f, 54f, 80f, 31.5f, 67f, 31.5f, 41f)
-            cv.drawPath(Path().apply { for (i in hex.indices step 2) { if (i == 0) moveTo(px(hex[i]), px(hex[i + 1])) else lineTo(px(hex[i]), px(hex[i + 1])) }; close() }, hexP)
-            val mat = Matrix().apply { postRotate(ang, m, m) }
-            s1?.setLocalMatrix(mat); s2?.setLocalMatrix(mat)
-            glowP.shader = s2; glowP.strokeWidth = 9 * k; cv.drawCircle(m, m, 14 * k, glowP)
-            ringP.shader = s1; ringP.strokeWidth = 5 * k; cv.drawCircle(m, m, 14 * k, ringP)
-            fillP.color = Color.parseColor("#14141A"); cv.drawCircle(m, m, 10.5f * k, fillP)
-            fillP.color = Color.parseColor("#FFD45C"); cv.drawCircle(m, m, 7.5f * k, fillP)
-        }
-    }
-
     // ---------- helpers ----------
     private fun land() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -162,7 +127,7 @@ class MainActivity : android.app.Activity() {
     private fun render() {
         root.removeAllViews()
         val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#111116")); setPadding(dp(8), dp(24), dp(8), dp(12)) }
-        rail.addView(Logo(this), LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        rail.addView(LogoView(this, true, true).apply { setOnClickListener { modesDialog() } }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("📊", "Monitor", 2)).forEach { (ic, n, i) ->
             rail.put(navItem(i, ic, n) { tab = i; render() }, 10) }
         rail.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
@@ -271,6 +236,9 @@ class MainActivity : android.app.Activity() {
             put(btn("Parar e restaurar", false) { startService(Intent(this@MainActivity, OverlayService::class.java).setAction("STOP")) }, 8)
             put(btn("Redefinir posição", false) { p.set("x", 20); p.set("y", 100) }, 8) }
         place(b, listOf(
+            group("Janelas flutuantes", listOf(
+                Opt("opt_bubble", "Botão circular com a logo", "Modos de otimização, RAM, captura e gravação", true),
+                Opt("opt_monitor", "Monitor de desempenho", "FPS, CPU, GPU, RAM e temperatura", true))),
             group("Métricas", listOf(
                 Opt("m_fps", "FPS", "Real do jogo com Shizuku", true),
                 Opt("m_cpuload", "Uso da CPU", "Percentual real", true, true),
@@ -311,6 +279,12 @@ class MainActivity : android.app.Activity() {
                     else -> { p.games = p.games - pkg; render() }
                 }
             }.show()
+    }
+
+    private fun modesDialog() {
+        AlertDialog.Builder(this).setTitle("Modo de otimização")
+            .setSingleChoiceItems(Booster.MODES, p.int("mode", 0)) { d, i ->
+                p.set("mode", i); Thread { Booster.apply(this, null, i, p) }.start(); d.dismiss(); render() }.show()
     }
 
     private fun pick() {

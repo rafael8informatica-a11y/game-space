@@ -1,0 +1,47 @@
+package com.gamebooster
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.*
+import android.view.View
+import android.view.animation.LinearInterpolator
+
+/** Logo: hexágono vermelho com anel de LED RGB e bolinha dourada. [disc] desenha um fundo circular (botão); [animated] gira o LED. */
+class LogoView(c: Context, private val animated: Boolean = true, private val disc: Boolean = false) : View(c) {
+    private val hexP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Color.parseColor("#E4002B"); strokeJoin = Paint.Join.ROUND }
+    private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val fillP = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val led = listOf("#FF2B2B", "#FFE14A", "#20E070", "#4AF0FF", "#2F6BFF", "#FF5CFF", "#FF2B2B").map { Color.parseColor(it) }.toIntArray()
+    private var s1: SweepGradient? = null
+    private var s2: SweepGradient? = null
+    private var ang = 0f
+    private val anim = ValueAnimator.ofFloat(0f, 360f).apply {
+        duration = 3500; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
+        addUpdateListener { ang = it.animatedValue as Float; invalidate() } }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (animated) anim.start() }
+    override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        val m = w / 2f
+        s1 = SweepGradient(m, m, led, null)
+        s2 = SweepGradient(m, m, led.map { (0x5A shl 24) or (it and 0xFFFFFF) }.toIntArray(), null)
+    }
+
+    override fun onDraw(cv: Canvas) {
+        val k = width / 60f; val m = width / 2f
+        fun px(v: Float) = (v - 24) * k
+        if (disc) {
+            fillP.color = Color.argb(225, 10, 10, 13); cv.drawCircle(m, m, m, fillP)
+            hexP.color = Color.parseColor("#E4002B")
+        }
+        hexP.strokeWidth = 5 * k
+        val hex = floatArrayOf(54f, 28f, 76.5f, 41f, 76.5f, 67f, 54f, 80f, 31.5f, 67f, 31.5f, 41f)
+        cv.drawPath(Path().apply { for (i in hex.indices step 2) { if (i == 0) moveTo(px(hex[i]), px(hex[i + 1])) else lineTo(px(hex[i]), px(hex[i + 1])) }; close() }, hexP)
+        val mat = Matrix().apply { postRotate(ang, m, m) }
+        s1?.setLocalMatrix(mat); s2?.setLocalMatrix(mat)
+        glowP.shader = s2; glowP.strokeWidth = 9 * k; cv.drawCircle(m, m, 14 * k, glowP)
+        ringP.shader = s1; ringP.strokeWidth = 5 * k; cv.drawCircle(m, m, 14 * k, ringP)
+        fillP.color = Color.parseColor("#14141A"); cv.drawCircle(m, m, 10.5f * k, fillP)
+        fillP.color = Color.parseColor("#FFD45C"); cv.drawCircle(m, m, 7.5f * k, fillP)
+    }
+}
