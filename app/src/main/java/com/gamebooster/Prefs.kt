@@ -14,5 +14,6 @@ class Prefs(ctx: Context) {
     companion object {
         val COLORS = intArrayOf(Color.parseColor("#FF2D55"), Color.GREEN, Color.CYAN, Color.YELLOW, Color.WHITE)
         val CORNERS = arrayOf("Topo esquerdo", "Topo direito", "Base esquerda", "Base direita")
+        val HOSTS = arrayOf("8.8.8.8", "1.1.1.1", "9.9.9.9")
     }
 }
