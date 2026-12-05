@@ -26,6 +26,10 @@ class OverlayService : Service() {
     private var layer: String? = null
     private var baseColor = Color.WHITE
     private var last = ""
+    private var job: java.util.concurrent.ScheduledFuture<*>? = null
+    private var lastProbe = 0L
+    private var lastClean = SystemClock.elapsedRealtime()
+    private var hotSince = 0L
     @Volatile private var realFps = -1
     @Volatile private var cpuPct = -1
     @Volatile private var gpuPct = -1
@@ -55,7 +59,7 @@ class OverlayService : Service() {
             NotificationChannel("gb", "Game Booster", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "gb").setContentTitle("Game Turbo ativo")
             .setSmallIcon(android.R.drawable.ic_menu_info_details).build())
-        show(); return START_NOT_STICKY
+        teardown(); show(); return START_NOT_STICKY
     }
 
     private fun chip(label: String, sel: Boolean, f: () -> Unit) = TextView(this).apply {
@@ -132,14 +136,14 @@ class OverlayService : Service() {
             val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
             wl = applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, "gb").also { it.acquire() }
         } catch (_: Exception) {}
-        bg.scheduleWithFixedDelay({ work() }, 0, 1, TimeUnit.SECONDS)
+        job = bg.scheduleWithFixedDelay({ work() }, 0, 1, TimeUnit.SECONDS)
     }
 
     /** Todo o trabalho pesado fica fora da thread principal; a tela só é atualizada quando o texto muda. */
     private fun work() {
         try {
             if (!pm.isInteractive) return // tela apagada: não gasta nada
-            pollShell()
+            pollShell(); extras()
             if (realFps < 0 && pf.on("m_fps") && !observing) h.post { observing = true; Choreographer.getInstance().postFrameCallback(frameCb) }
             val t = build()
             if (t != last) {
@@ -154,10 +158,7 @@ class OverlayService : Service() {
         val fps = pf.on("m_fps"); val cpu = pf.on("m_cpuload"); val gpu = pf.on("m_gpu")
         if (!Sh.ready() || !(fps || cpu || gpu)) { realFps = -1; cpuPct = -1; gpuPct = -1; return }
         val pk = pkg
-        if (fps && pk != null && layer == null) {
-            val ls = Sh.exec("dumpsys SurfaceFlinger --list").lines().filter { it.contains(pk) }
-            layer = ls.firstOrNull { it.startsWith("SurfaceView") } ?: ls.firstOrNull()
-        }
+        if (fps && pk != null && layer == null) findLayer(pk)
         val l = layer.takeIf { fps }
         val cmd = (if (cpu) "head -n1 /proc/stat" else "echo") + "; " +
             (if (gpu) "echo GPU:\$(cat /sys/kernel/ged/hal/gpu_utilization /sys/devices/platform/*mali*/utilisation 2>/dev/null | head -n1)" else "echo") +
@@ -200,11 +201,38 @@ class OverlayService : Service() {
             java.io.File("/sys/devices/system/cpu/cpu$it/cpufreq/scaling_cur_freq").readText().trim().toLong() / 1000 }
     } catch (e: Exception) { 0 }
 
-    override fun onDestroy() {
-        bg.shutdownNow(); h.removeCallbacksAndMessages(null)
-        Choreographer.getInstance().removeFrameCallback(frameCb)
+    /** Procura a camada do jogo no SurfaceFlinger testando as variações de nome até achar uma com dados. */
+    private fun findLayer(pk: String) {
+        val now = SystemClock.elapsedRealtime(); if (now - lastProbe < 4000) return; lastProbe = now
+        val ls = Sh.exec("dumpsys SurfaceFlinger --list").lines().map { it.trim() }.filter { it.contains(pk) }
+        val cands = ls.sortedBy { if (it.startsWith("SurfaceView")) 0 else 1 }.flatMap { listOf(it, it.replace(" (BLAST)", "")) }.distinct().take(4)
+        for (c in cands) {
+            val o = Sh.exec("dumpsys SurfaceFlinger --latency '$c'").lines().drop(1)
+            if (o.any { (it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L).let { v -> v > 0 && v != Long.MAX_VALUE } }) { layer = c; return }
+        }
+    }
+
+    /** Limpeza periódica de RAM e proteção térmica (opcionais). */
+    private fun extras() {
+        val now = SystemClock.elapsedRealtime()
+        if (pf.on("opt_autoclean", false) && now - lastClean >= 300_000) { lastClean = now; Booster.kill(this, pkg) }
+        if (pf.on("opt_thermal", false) && hot && pf.int("active", 0) == 1) {
+            if (hotSince == 0L) hotSince = now
+            else if (now - hotSince >= 30_000) { hotSince = 0; toast("Temperatura alta: voltando ao modo Equilíbrio"); Booster.apply(this, pkg, 0, pf) }
+        } else hotSince = 0
+    }
+
+    /** Remove a janela e libera recursos sem restaurar o sistema (usado ao reiniciar o monitor). */
+    private fun teardown() {
+        job?.cancel(false); job = null
+        Choreographer.getInstance().removeFrameCallback(frameCb); observing = false
         box?.let { wm.removeView(it) }; box = null; tv = null; panel = null
-        try { wl?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
+        try { wl?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}; wl = null
+        layer = null; last = ""; realFps = -1
+    }
+
+    override fun onDestroy() {
+        teardown(); bg.shutdownNow(); h.removeCallbacksAndMessages(null)
         val c = applicationContext; Thread { Booster.restore(c) }.start(); super.onDestroy()
     }
 }

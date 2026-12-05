@@ -118,12 +118,12 @@ class MainActivity : android.app.Activity() {
     private fun render() {
         root.removeAllViews()
         val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#111116")); setPadding(dp(8), dp(24), dp(8), dp(12)) }
-        rail.put(txt("GS", 22f, RED, true).apply { gravity = Gravity.CENTER }, 0)
+        rail.addView(ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("📊", "Monitor", 2)).forEach { (ic, n, i) ->
             rail.put(navItem(i, ic, n) { tab = i; render() }, 10) }
         rail.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
         rail.put(navItem(-1, "↺", "Restaurar") {
-            Thread { Booster.restore(applicationContext) }.start()
+            Thread { Booster.restore(applicationContext, true) }.start()
             Toast.makeText(this, "Ajustes do sistema restaurados", Toast.LENGTH_SHORT).show() }, 0)
         root.addView(rail, LinearLayout.LayoutParams(dp(if (land()) 96 else 78), -1))
 
@@ -193,19 +193,23 @@ class MainActivity : android.app.Activity() {
                 Opt("opt_ram", "Liberar RAM", "Encerra apps em segundo plano", true),
                 Opt("opt_kill", "Encerramento profundo", "Mata processos em cache (am kill-all)", true, true),
                 Opt("opt_cache", "Limpar cache do sistema", "Libera armazenamento ao iniciar", false, true),
-                Opt("opt_awake", "Tela sempre ligada", "Evita apagar a tela na partida", true))),
+                Opt("opt_awake", "Tela sempre ligada", "Evita apagar a tela na partida", true),
+                Opt("opt_autoclean", "Limpar RAM a cada 5 min", "Mantém a memória livre durante a partida", false))),
             group("Rede e notificações", listOf(
                 Opt("opt_dnd", "Bloquear notificações", "Não perturbe durante o jogo", true),
                 Opt("opt_wifi", "Wi-Fi de baixa latência", "Reduz o ping em jogos online", true),
-                Opt("opt_data", "Bloquear dados em segundo plano", "Economia de dados durante o jogo", false, true))),
+                Opt("opt_data", "Bloquear dados em segundo plano", "Economia de dados durante o jogo", false, true),
+                Opt("opt_scan", "Parar varreduras Wi-Fi/Bluetooth", "Menos atividade em segundo plano", false, true))),
             group("Tela e sistema", listOf(
                 Opt("opt_brightness", "Travar brilho automático", "Desliga o brilho adaptativo", false, true),
                 Opt("opt_brlimit", "Limitar brilho", "Menos calor e consumo", false, true),
                 Opt("opt_res", "Reduzir resolução", "Menos carga na GPU · pode reiniciar apps abertos", false, true),
                 Opt("opt_anim", "Zerar animações do sistema", "Interface mais leve", false, true),
-                Opt("opt_loc", "Desligar localização", "Menos processos em segundo plano", false, true))) {
+                Opt("opt_loc", "Desligar localização", "Menos processos em segundo plano", false, true),
+                Opt("opt_blur", "Desativar desfoque de janelas", "Menos carga na GPU (Android 12+)", false, true))) {
                 bar(it, "Brilho no jogo", "bright", 100, 50, 10, "%"); resBar(it) },
-            group("Temperatura", listOf(Opt("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", true))) {
+            group("Temperatura", listOf(Opt("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", true),
+                Opt("opt_thermal", "Proteção térmica", "Volta ao Equilíbrio se esquentar por 30 s no modo máximo", false))) {
                 bar(it, "Limite", "tempmax", 50, 42, 36, "°C") }))
     }
 
@@ -236,11 +240,11 @@ class MainActivity : android.app.Activity() {
     // ---------- ações ----------
     private fun startMonitor(pkg: String? = null) {
         if (!Settings.canDrawOverlays(this)) { Toast.makeText(this, "Permita o overlay primeiro", Toast.LENGTH_SHORT).show(); return }
-        stopService(Intent(this, OverlayService::class.java))
         startForegroundService(Intent(this, OverlayService::class.java).putExtra("pkg", pkg))
     }
 
     private fun launch(pkg: String) {
+        Toast.makeText(this, "Otimizando…", Toast.LENGTH_SHORT).show()
         Thread {
             val msg = Booster.apply(this, pkg, effMode(pkg), p)
             runOnUiThread {
@@ -266,11 +270,13 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun pick() {
-        val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            .map { it.activityInfo.packageName }.filter { it != packageName }.distinct().sortedBy { label(it).lowercase() }
+        val raw = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.activityInfo.packageName }.filter { it != packageName }.distinct()
+        val names = raw.associateWith { label(it) }
+        val apps = raw.sortedBy { names[it]!!.lowercase() }
         val sel = BooleanArray(apps.size) { apps[it] in p.games }
         AlertDialog.Builder(this).setTitle("Escolha seus jogos")
-            .setMultiChoiceItems(apps.map { label(it) }.toTypedArray(), sel) { _, i, v -> sel[i] = v }
+            .setMultiChoiceItems(apps.map { names[it]!! }.toTypedArray(), sel) { _, i, v -> sel[i] = v }
             .setPositiveButton("OK") { _, _ -> p.games = apps.filterIndexed { i, _ -> sel[i] }.toSet(); render() }.show()
     }
 }

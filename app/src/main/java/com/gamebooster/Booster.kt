@@ -11,7 +11,7 @@ object Booster {
     private val ANIM = listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")
     private const val MIN_SCALE = 25
 
-    private class Snap(val br: String, val bv: String, val loc: String, val anim: String, val data: Boolean)
+    private class Snap(val br: String, val bv: String, val loc: String, val anim: String, val data: Boolean, val bl: String, val ws: String, val bs: String)
     private var snap: Snap? = null
     private val changed = HashSet<String>()
     private var prevFilter = -1
@@ -63,10 +63,11 @@ object Booster {
     private fun readSnap(p: Prefs): Snap {
         val o = Sh.exec(listOf(g("BR", "settings get system screen_brightness_mode"), g("BV", "settings get system screen_brightness"),
             g("LO", "settings get secure location_mode"), g("AN", "settings get global ${ANIM[0]}"),
-            g("DA", "cmd netpolicy get restrict-background"), "wm size", "wm density").joinToString("; "))
+            g("DA", "cmd netpolicy get restrict-background"), g("BL", "settings get global disable_window_blurs"),
+            g("WS", "settings get global wifi_scan_always_enabled"), g("BS", "settings get global ble_scan_always_enabled"), "wm size", "wm density").joinToString("; "))
         fun v(t: String) = Regex("^$t:(.*)$", RegexOption.MULTILINE).find(o)?.groupValues?.get(1)?.trim() ?: ""
         savePhys(p, o)
-        return Snap(v("BR"), v("BV"), v("LO"), v("AN"), v("DA").contains("enabled", true))
+        return Snap(v("BR"), v("BV"), v("LO"), v("AN"), v("DA").contains("enabled", true), v("BL"), v("WS"), v("BS"))
     }
 
     /** Chamar fora da thread principal. Todos os comandos de sistema vão em uma única chamada de shell. */
@@ -102,6 +103,10 @@ object Booster {
         if (p.on("opt_anim", false)) { cmd += ANIM.joinToString("; ") { "settings put global $it 0" }; changed += "anim"; log += "Animações zeradas" }
         if (p.on("opt_loc", false)) { cmd += "settings put secure location_mode 0"; changed += "loc"; log += "Localização desligada" }
         if (p.on("opt_data", false)) { cmd += "cmd netpolicy set restrict-background true"; changed += "data"; log += "Dados em segundo plano bloqueados" }
+        if (p.on("opt_blur", false)) { cmd += "settings put global disable_window_blurs 1"; changed += "blur"; log += "Desfoque de janelas desativado" }
+        if (p.on("opt_scan", false)) {
+            cmd += "settings put global wifi_scan_always_enabled 0; settings put global ble_scan_always_enabled 0"; changed += "scan"; log += "Varreduras em segundo plano paradas"
+        }
         if (p.on("opt_res", false)) {
             val ph = phys(c, p)
             if (ph.exact) {
@@ -130,7 +135,7 @@ object Booster {
     }
 
     /** Desfaz tudo o que foi alterado, em uma única chamada de shell. */
-    fun restore(c: Context) {
+    fun restore(c: Context, force: Boolean = false) {
         restoreDnd(c)
         if (!Sh.ready()) return
         val s = snap; val d = Regex("\\d+")
@@ -146,7 +151,12 @@ object Booster {
                 cmd += ANIM.joinToString("; ") { "settings put global $it $v" }
             }
         }
-        if ("res" in changed) cmd += "wm size reset; wm density reset"
+        if (s != null) {
+            fun back(k: String, prev: String) = if (prev.matches(d)) "settings put global $k $prev" else "settings delete global $k"
+            if ("blur" in changed) cmd += back("disable_window_blurs", s.bl)
+            if ("scan" in changed) { cmd += back("wifi_scan_always_enabled", s.ws); cmd += back("ble_scan_always_enabled", s.bs) }
+        }
+        if ("res" in changed || force) cmd += "wm size reset; wm density reset"
         Sh.exec(cmd.joinToString("; ")); changed.clear(); snap = null
     }
 }
