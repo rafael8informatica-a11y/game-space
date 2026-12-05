@@ -12,6 +12,10 @@ object Booster {
     private var prevFilter = -1
     private var prevBr: String? = null
     private var prevAnim: String? = null
+    private var prevBrVal: String? = null
+    private var prevLoc: String? = null
+    private var prevData: Boolean? = null
+    private var resOn = false
 
     fun freeMb(c: Context): Long {
         val mi = ActivityManager.MemoryInfo()
@@ -56,6 +60,29 @@ object Booster {
             if (prevAnim == null) prevAnim = Sh.exec("settings get global ${ANIM[0]}").trim()
             Sh.exec(ANIM.joinToString("; ") { "settings put global $it 0" }); log += "Animações zeradas"
         }
+        if (p.on("opt_kill")) { Sh.exec("am kill-all"); log += "Processos em cache encerrados" }
+        if (p.on("opt_brlimit", false)) {
+            if (prevBr == null) prevBr = Sh.exec("settings get system screen_brightness_mode").trim()
+            if (prevBrVal == null) prevBrVal = Sh.exec("settings get system screen_brightness").trim()
+            Sh.exec("settings put system screen_brightness_mode 0; settings put system screen_brightness ${p.int("bright", 50) * 255 / 100}")
+            log += "Brilho limitado a ${p.int("bright", 50)}%"
+        }
+        if (p.on("opt_loc", false)) {
+            if (prevLoc == null) prevLoc = Sh.exec("settings get secure location_mode").trim()
+            Sh.exec("settings put secure location_mode 0"); log += "Localização desligada"
+        }
+        if (p.on("opt_data", false)) {
+            if (prevData == null) prevData = Sh.exec("cmd netpolicy get restrict-background").contains("enabled", true)
+            Sh.exec("cmd netpolicy set restrict-background true"); log += "Dados em segundo plano bloqueados"
+        }
+        if (p.on("opt_res", false)) {
+            val m = Regex("Physical size: (\\d+)x(\\d+)").find(Sh.exec("wm size"))
+            if (m != null) {
+                val sc = p.int("resscale", 85)
+                Sh.exec("wm size ${m.groupValues[1].toInt() * sc / 200 * 2}x${m.groupValues[2].toInt() * sc / 200 * 2}")
+                resOn = true; log += "Resolução em $sc%"
+            }
+        }
         if (p.on("opt_cache", false)) { Sh.exec("pm trim-caches 2G"); log += "Cache do sistema limpo" }
         return (log + "Perfil do sistema aplicado").joinToString("\n")
     }
@@ -84,6 +111,11 @@ object Booster {
             val v = if (it.matches(Regex("[0-9.]+")) && it != "0" && it != "0.0") it else "1.0"
             Sh.exec(ANIM.joinToString("; ") { k -> "settings put global $k $v" })
         }
+        prevBrVal?.takeIf { it.matches(Regex("\\d+")) }?.let { Sh.exec("settings put system screen_brightness $it") }
+        prevLoc?.takeIf { it.matches(Regex("\\d+")) }?.let { Sh.exec("settings put secure location_mode $it") }
+        if (prevData == false) Sh.exec("cmd netpolicy set restrict-background false")
+        if (resOn) Sh.exec("wm size reset")
+        prevBrVal = null; prevLoc = null; prevData = null; resOn = false
         prevBr = null; prevAnim = null
     }
 }

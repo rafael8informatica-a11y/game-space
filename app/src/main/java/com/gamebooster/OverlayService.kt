@@ -24,6 +24,10 @@ class OverlayService : Service() {
     private var layer: String? = null
     private var baseColor = Color.WHITE
     @Volatile private var realFps = -1
+    @Volatile private var cpuPct = -1
+    @Volatile private var gpuPct = -1
+    private var pTotal = 0L
+    private var pIdle = 0L
     private var hot = false
     private var frames = 0
     private var screenFps = 0
@@ -55,23 +59,26 @@ class OverlayService : Service() {
     }
 
     private fun chip(label: String, sel: Boolean, f: () -> Unit) = TextView(this).apply {
-        text = label; setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER
-        setPadding(dp(16), dp(10), dp(16), dp(10))
+        text = label; setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.CENTER; maxLines = 1
+        setPadding(dp(10), dp(10), dp(10), dp(10))
         background = GradientDrawable().apply { setColor(Color.parseColor(if (sel) "#E4002B" else "#2A2A33")); cornerRadius = dp(10).toFloat() }
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
         setOnClickListener { f() }
     }
+
+    private fun rowOf(vararg v: View) = LinearLayout(this).apply {
+        v.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }) } }
 
     private fun fillPanel() {
         val pn = panel ?: return; pn.removeAllViews()
         val act = pf.int("active", pf.int("mode", 0))
-        Booster.MODES.forEachIndexed { i, n ->
-            pn.addView(chip(n, act == i) { Thread { val m = Booster.apply(this, pkg, i, pf); toast(m); h.post { fillPanel() } }.start() })
-        }
-        pn.addView(chip("Limpar RAM", false) { Thread { toast(Booster.kill(this, pkg)) }.start() })
-        pn.addView(chip("Captura de tela", false) { shell(false) })
-        pn.addView(chip("Gravar tela (3 min)", false) { shell(true) })
-        pn.addView(chip("Fechar", false) { stopSelf() })
+        pn.addView(rowOf(*Booster.MODES.mapIndexed { i, n ->
+            chip(n.replace("Desempenho máximo", "Máximo"), act == i) {
+                Thread { val m = Booster.apply(this, pkg, i, pf); toast(m); h.post { fillPanel() } }.start() } }.toTypedArray()))
+        pn.addView(rowOf(
+            chip("RAM", false) { Thread { toast(Booster.kill(this, pkg)) }.start() },
+            chip("Captura", false) { shell(false) },
+            chip("Gravar", false) { shell(true) },
+            chip("Fechar", false) { stopSelf() }))
     }
 
     private fun shell(rec: Boolean) {
@@ -90,7 +97,7 @@ class OverlayService : Service() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
         }
         panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; visibility = View.GONE; minimumWidth = dp(190)
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE; minimumWidth = dp(300)
             background = GradientDrawable().apply { setColor(Color.argb(238, 13, 13, 18)); cornerRadius = dp(14).toFloat() }
             setPadding(dp(10), dp(8), dp(10), dp(10))
         }
@@ -130,17 +137,27 @@ class OverlayService : Service() {
         bg.scheduleWithFixedDelay({ pollFps() }, 1, 1, TimeUnit.SECONDS)
     }
 
-    /** FPS real do jogo: timestamps de apresentação da camada no SurfaceFlinger (via Shizuku). */
+    /** Uma única chamada de shell por segundo: uso de CPU, uso de GPU (se o aparelho expuser) e FPS real da camada do jogo. */
     private fun pollFps() {
-        val pk = pkg ?: return
-        if (!pf.on("m_fps") || !Sh.ready()) { realFps = -1; return }
-        if (layer == null) {
+        if (!Sh.ready()) { realFps = -1; cpuPct = -1; gpuPct = -1; return }
+        val pk = pkg
+        if (pk != null && layer == null && pf.on("m_fps")) {
             val ls = Sh.exec("dumpsys SurfaceFlinger --list").lines().filter { it.contains(pk) }
             layer = ls.firstOrNull { it.startsWith("SurfaceView") } ?: ls.firstOrNull()
         }
-        val l = layer ?: run { realFps = -1; return }
-        val ts = Sh.exec("dumpsys SurfaceFlinger --latency '$l'").lines().drop(1).mapNotNull {
-            it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() }.filter { it > 0 && it != Long.MAX_VALUE }
+        val l = layer
+        val cmd = "head -n1 /proc/stat; echo GPU:\$(cat /sys/kernel/ged/hal/gpu_utilization /sys/devices/platform/*mali*/utilisation 2>/dev/null | head -n1)" +
+            (if (l != null && pf.on("m_fps")) "; dumpsys SurfaceFlinger --latency '$l'" else "")
+        val lines = Sh.exec(cmd).lines()
+        val c = lines.getOrNull(0)?.trim()?.split(Regex("\\s+"))?.drop(1)?.mapNotNull { it.toLongOrNull() }
+        if (c != null && c.size >= 5) {
+            val total = c.take(8).sum(); val idle = c[3] + c[4]
+            if (pTotal > 0 && total > pTotal) cpuPct = (100 * ((total - pTotal) - (idle - pIdle)) / (total - pTotal)).toInt().coerceIn(0, 100)
+            pTotal = total; pIdle = idle
+        }
+        gpuPct = Regex("\\d+").find(lines.getOrNull(1) ?: "")?.value?.toIntOrNull()?.takeIf { it in 0..100 } ?: -1
+        if (l == null) { realFps = -1; return }
+        val ts = lines.drop(3).mapNotNull { it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() }.filter { it > 0 && it != Long.MAX_VALUE }
         if (ts.isEmpty()) { layer = null; realFps = -1; return }
         val last = ts.max(); realFps = ts.count { it > last - 1_000_000_000L }
     }
@@ -150,6 +167,8 @@ class OverlayService : Service() {
         l += "▸ ${Booster.MODES[pf.int("active", pf.int("mode", 0))]}"
         if (pf.on("m_fps")) l += if (realFps >= 0) "FPS  $realFps" else "FPS* $screenFps (tela)"
         if (pf.on("m_cpu")) l += "CPU  ${cpuMhz()} MHz"
+        if (pf.on("m_cpuload") && cpuPct >= 0) l += "CPU  $cpuPct%"
+        if (pf.on("m_gpu") && gpuPct >= 0) l += "GPU  $gpuPct%"
         if (pf.on("m_ram")) l += "RAM  ${Booster.freeMb(this)} MB livres"
         val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val tc = (b?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0

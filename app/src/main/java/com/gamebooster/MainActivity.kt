@@ -2,6 +2,7 @@ package com.gamebooster
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -23,40 +24,49 @@ class MainActivity : android.app.Activity() {
     private val CARD = Color.parseColor("#16161C")
     private val DIM = Color.parseColor("#9A9AA5")
 
+    private data class Opt(val k: String, val t: String, val s: String, val d: Boolean, val sh: Boolean = false)
+
     override fun onCreate(s: Bundle?) {
         super.onCreate(s); p = Prefs(this); Sh.onPerm { runOnUiThread { render() } }
-        window.statusBarColor = BG; window.navigationBarColor = Color.parseColor("#111116")
-        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(BG) }
+        window.statusBarColor = Color.parseColor("#111116"); window.navigationBarColor = BG
+        root = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(BG) }
         setContentView(root)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
     }
     override fun onResume() { super.onResume(); render() }
+    override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); render() }
 
-    // ---------- helpers de UI ----------
+    // ---------- helpers ----------
+    private fun land() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun shape(c: Int, r: Int = 16, stroke: Int = 0) = GradientDrawable().apply {
         setColor(c); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(dp(2), stroke) }
     private fun txt(s: String, sz: Float = 14f, c: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = sz; setTextColor(c); if (bold) typeface = Typeface.DEFAULT_BOLD }
     private fun LinearLayout.put(v: View, top: Int = 12) = addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) })
-    private fun card(title: String? = null): LinearLayout = LinearLayout(this).apply {
+    private fun card(title: String? = null) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = shape(CARD); setPadding(dp(16), dp(14), dp(16), dp(14))
-        if (title != null) addView(txt(title, 15f, Color.WHITE, true))
-    }
+        if (title != null) addView(txt(title, 15f, Color.WHITE, true)) }
     private fun btn(label: String, filled: Boolean = true, f: () -> Unit) = txt(label, 14f, Color.WHITE, true).apply {
         gravity = Gravity.CENTER; setPadding(0, dp(13), 0, dp(13))
         background = shape(if (filled) RED else Color.parseColor("#2A2A33"), 12); setOnClickListener { f() } }
     private fun divider() = View(this).apply { setBackgroundColor(Color.parseColor("#22222A")); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) }
     private fun label(pkg: String) = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { pkg }
-    private fun effMode(pkg: String): Int = p.int("mode_$pkg", -1).let { if (it < 0) p.int("mode", 0) else it }
+    private fun effMode(pkg: String) = p.int("mode_$pkg", -1).let { if (it < 0) p.int("mode", 0) else it }
 
-    private fun row(title: String, sub: String, key: String, def: Boolean, needSh: Boolean = false): View {
+    private fun row(o: Opt): View {
         val l = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
         l.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL
-            addView(txt(title, 15f)); addView(txt(sub + if (needSh) " · requer Shizuku" else "", 12f, DIM)) }, LinearLayout.LayoutParams(0, -2, 1f))
-        l.addView(Switch(this).apply { isChecked = p.on(key, def); thumbTintList = ColorStateList.valueOf(RED)
-            setOnCheckedChangeListener { _, v -> p.set(key, v) } })
+            addView(txt(o.t, 15f)); addView(txt(o.s + if (o.sh) " · requer Shizuku" else "", 12f, DIM)) }, LinearLayout.LayoutParams(0, -2, 1f))
+        l.addView(Switch(this).apply { isChecked = p.on(o.k, o.d); thumbTintList = ColorStateList.valueOf(RED)
+            setOnCheckedChangeListener { _, v -> p.set(o.k, v) } })
         return l
+    }
+
+    private fun group(title: String, opts: List<Opt>, extra: (LinearLayout) -> Unit = {}): LinearLayout {
+        val c = card(title)
+        opts.forEachIndexed { i, o -> if (i > 0) c.addView(divider()); c.addView(row(o)) }
+        extra(c); return c
     }
 
     private fun bar(into: LinearLayout, title: String, key: String, max: Int, def: Int, min: Int = 0, unit: String = "") {
@@ -69,20 +79,43 @@ class MainActivity : android.app.Activity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {} }) }, 0)
     }
 
-    // ---------- estrutura ----------
+    /** Em paisagem, distribui os cards em duas colunas. */
+    private fun place(b: LinearLayout, cards: List<View>) {
+        if (!land()) { cards.forEach { b.put(it, 12) }; return }
+        val cols = List(2) { LinearLayout(this).apply { orientation = LinearLayout.VERTICAL } }
+        cards.forEachIndexed { i, c -> cols[i % 2].put(c, if (i < 2) 0 else 12) }
+        val r = LinearLayout(this)
+        cols.forEachIndexed { i, c -> r.addView(c, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i == 0) rightMargin = dp(6) else leftMargin = dp(6) }) }
+        b.put(r, 12)
+    }
+
+    // ---------- estrutura: trilho lateral + conteúdo ----------
+    private fun navItem(i: Int, icon: String, name: String, f: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12))
+        val sel = tab == i; if (sel) background = shape(Color.parseColor("#22222A"), 14)
+        addView(txt(icon, 22f).apply { gravity = Gravity.CENTER })
+        addView(txt(name, 11f, if (sel) RED else DIM, sel).apply { gravity = Gravity.CENTER })
+        setOnClickListener { f() } }
+
     private fun render() {
         root.removeAllViews()
-        root.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(36), dp(20), dp(8))
-            addView(txt("GAME SPACE", 28f, RED, true)); addView(txt("Game Turbo  ·  ${Booster.MODES[p.int("mode", 0)]}", 13f, DIM)) })
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(20)) }
+        val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#111116")); setPadding(dp(8), dp(24), dp(8), dp(12)) }
+        rail.put(txt("GS", 22f, RED, true).apply { gravity = Gravity.CENTER }, 0)
+        listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("📊", "Monitor", 2)).forEach { (ic, n, i) ->
+            rail.put(navItem(i, ic, n) { tab = i; render() }, 10) }
+        rail.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        rail.put(navItem(-1, "↺", "Restaurar") {
+            Thread { Booster.restore(applicationContext) }.start()
+            Toast.makeText(this, "Ajustes do sistema restaurados", Toast.LENGTH_SHORT).show() }, 0)
+        root.addView(rail, LinearLayout.LayoutParams(dp(if (land()) 96 else 78), -1))
+
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(4))
+            addView(txt("GAME SPACE", 24f, RED, true)); addView(txt("Game Turbo  ·  ${Booster.MODES[p.int("mode", 0)]}", 12f, DIM)) })
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(20)) }
         when (tab) { 0 -> home(body); 1 -> turbo(body); else -> monitor(body) }
-        root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(LinearLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#111116"))
-            listOf("🎮  Jogos", "⚡  Turbo", "📊  Monitor").forEachIndexed { i, n ->
-                addView(txt(n, 13f, if (tab == i) RED else DIM, tab == i).apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, dp(16))
-                    setOnClickListener { tab = i; render() } }, LinearLayout.LayoutParams(0, -2, 1f)) } })
+        content.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(content, LinearLayout.LayoutParams(0, -1, 1f))
     }
 
     private fun status(text: String, ok: Boolean, f: () -> Unit) = txt(text + if (ok) " ✓" else " ✗", 12f, if (ok) Color.WHITE else DIM, true).apply {
@@ -98,74 +131,68 @@ class MainActivity : android.app.Activity() {
             status("Shizuku", Sh.ready()) { if (Sh.running()) Sh.request() else Toast.makeText(this, "Abra o app Shizuku e inicie o serviço", Toast.LENGTH_LONG).show() },
             status("Não perturbe", nm.isNotificationPolicyAccessGranted) { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
         ).forEach { chips.addView(it, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }) }
-        b.put(chips, 4)
+        b.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, 4)
 
-        val c = card("Modo de desempenho")
-        c.put(LinearLayout(this).apply {
-            background = shape(BG, 12)
+        val seg = LinearLayout(this).apply {
+            background = shape(CARD, 14)
             Booster.MODES.forEachIndexed { i, n ->
                 val sel = p.int("mode", 0) == i
-                addView(txt(n.replace("Desempenho máximo", "Máximo"), 13f, Color.WHITE, sel).apply {
-                    gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); if (sel) background = shape(RED, 12)
+                addView(txt(n, 13f, Color.WHITE, sel).apply {
+                    gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); if (sel) background = shape(RED, 14)
                     setOnClickListener { p.set("mode", i); Thread { Booster.apply(this@MainActivity, null, i, p) }.start(); render() } },
-                    LinearLayout.LayoutParams(0, -2, 1f)) } }, 10)
-        b.put(c, 14)
+                    LinearLayout.LayoutParams(0, -2, 1f)) } }
+        b.put(seg, 14)
 
-        b.put(txt("Meus jogos", 16f, Color.WHITE, true), 20)
-        b.put(txt("Toque para otimizar e abrir · segure para opções", 12f, DIM), 2)
-        val tiles = p.games.toList().map { gameTile(it) } + addTile()
-        tiles.chunked(3).forEach { r ->
-            val row = LinearLayout(this)
-            r.forEach { row.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }) }
-            repeat(3 - r.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
-            b.put(row, 6)
-        }
+        b.put(txt("Biblioteca de jogos", 16f, Color.WHITE, true), 20)
+        b.put(txt("Deslize para o lado · segure um jogo para mais opções", 12f, DIM), 2)
+        val strip = LinearLayout(this)
+        (p.games.toList().map { gameCard(it) } + addCard()).forEach {
+            strip.addView(it, LinearLayout.LayoutParams(dp(150), -2).apply { rightMargin = dp(10) }) }
+        b.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) }, 12)
     }
 
-    private fun gameTile(pkg: String) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = shape(CARD); setPadding(dp(6), dp(14), dp(6), dp(12))
-        addView(ImageView(this@MainActivity).apply { try { setImageDrawable(packageManager.getApplicationIcon(pkg)) } catch (e: Exception) {} },
-            LinearLayout.LayoutParams(dp(56), dp(56)))
-        addView(txt(label(pkg), 11f).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    private fun gameCard(pkg: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; background = shape(CARD, 18); setPadding(dp(12), dp(18), dp(12), dp(14))
+        addView(ImageView(this@MainActivity).apply { try { setImageDrawable(packageManager.getApplicationIcon(pkg)) } catch (e: Exception) {} }, LinearLayout.LayoutParams(dp(72), dp(72)))
+        addView(txt(label(pkg), 13f, Color.WHITE, true).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val o = p.int("mode_$pkg", -1)
-        if (o >= 0) addView(txt("● ${Booster.MODES[o]}", 10f, RED, true).apply { gravity = Gravity.CENTER; maxLines = 1 })
-        setOnClickListener { launch(pkg) }
+        addView(txt(if (o >= 0) "● ${Booster.MODES[o]}" else Booster.MODES[effMode(pkg)], 11f, if (o >= 0) RED else DIM).apply { gravity = Gravity.CENTER; maxLines = 1 })
+        addView(btn("JOGAR") { launch(pkg) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         setOnLongClickListener { gameMenu(pkg); true }
     }
 
-    private fun addTile() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = shape(CARD, 16, Color.parseColor("#2A2A33")); setPadding(dp(6), dp(14), dp(6), dp(12))
-        addView(txt("+", 34f, RED, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(56), dp(56)))
-        addView(txt("Adicionar", 11f, DIM).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+    private fun addCard() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = shape(CARD, 18, Color.parseColor("#2A2A33")); setPadding(dp(12), dp(18), dp(12), dp(14))
+        addView(txt("+", 40f, RED, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(72), dp(72)))
+        addView(txt("Adicionar jogos", 12f, DIM).apply { gravity = Gravity.CENTER })
         setOnClickListener { pick() }
     }
 
     // ---------- aba Turbo ----------
     private fun turbo(b: LinearLayout) {
-        val c = card("Game Turbo")
-        val items = listOf(
-            arrayOf("opt_ram", "Liberar RAM", "Encerra apps em segundo plano ao iniciar", "1", "0"),
-            arrayOf("opt_dnd", "Bloquear notificações", "Não perturbe durante o jogo", "1", "0"),
-            arrayOf("opt_awake", "Tela sempre ligada", "Evita apagar a tela na partida", "1", "0"),
-            arrayOf("opt_wifi", "Wi-Fi de baixa latência", "Reduz o ping em jogos online", "1", "0"),
-            arrayOf("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", "1", "0"),
-            arrayOf("opt_brightness", "Travar brilho automático", "Desliga o brilho adaptativo", "0", "1"),
-            arrayOf("opt_anim", "Zerar animações do sistema", "Interface mais leve durante o jogo", "0", "1"),
-            arrayOf("opt_cache", "Limpar cache do sistema", "Libera armazenamento ao iniciar", "0", "1"))
-        items.forEachIndexed { i, a -> if (i > 0) c.addView(divider()); c.addView(row(a[1], a[2], a[0], a[3] == "1", a[4] == "1")) }
-        bar(c, "Limite de temperatura", "tempmax", 50, 42, 36, "°C")
-        b.put(c, 10)
-        val a = card("Atalhos do painel flutuante")
-        a.addView(txt("Toque no monitor durante o jogo para trocar de modo, limpar a RAM, capturar ou gravar a tela (captura e gravação exigem Shizuku).", 12f, DIM))
-        b.put(a, 12)
+        place(b, listOf(
+            group("Desempenho", listOf(
+                Opt("opt_ram", "Liberar RAM", "Encerra apps em segundo plano", true),
+                Opt("opt_kill", "Encerramento profundo", "Mata processos em cache (am kill-all)", true, true),
+                Opt("opt_cache", "Limpar cache do sistema", "Libera armazenamento ao iniciar", false, true),
+                Opt("opt_awake", "Tela sempre ligada", "Evita apagar a tela na partida", true))),
+            group("Rede e notificações", listOf(
+                Opt("opt_dnd", "Bloquear notificações", "Não perturbe durante o jogo", true),
+                Opt("opt_wifi", "Wi-Fi de baixa latência", "Reduz o ping em jogos online", true),
+                Opt("opt_data", "Bloquear dados em segundo plano", "Economia de dados durante o jogo", false, true))),
+            group("Tela e sistema", listOf(
+                Opt("opt_brightness", "Travar brilho automático", "Desliga o brilho adaptativo", false, true),
+                Opt("opt_brlimit", "Limitar brilho", "Menos calor e consumo", false, true),
+                Opt("opt_res", "Reduzir resolução", "Menos carga na GPU · pode reiniciar apps abertos", false, true),
+                Opt("opt_anim", "Zerar animações do sistema", "Interface mais leve", false, true),
+                Opt("opt_loc", "Desligar localização", "Menos processos em segundo plano", false, true))) {
+                bar(it, "Brilho no jogo", "bright", 100, 50, 10, "%"); bar(it, "Escala da resolução", "resscale", 100, 85, 60, "%") },
+            group("Temperatura", listOf(Opt("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", true))) {
+                bar(it, "Limite", "tempmax", 50, 42, 36, "°C") }))
     }
 
     // ---------- aba Monitor ----------
     private fun monitor(b: LinearLayout) {
-        val m = card("Métricas")
-        listOf("m_fps" to "FPS", "m_cpu" to "Frequência da CPU", "m_ram" to "RAM livre", "m_temp" to "Temperatura", "m_bat" to "Bateria")
-            .forEachIndexed { i, (k, n) -> if (i > 0) m.addView(divider()); m.addView(row(n, "Mostrar no monitor", k, true)) }
-        b.put(m, 10)
         val a = card("Aparência")
         bar(a, "Tamanho do texto", "size", 24, 12, 8, "sp"); bar(a, "Opacidade do fundo", "alpha", 100, 60, 0, "%")
         a.put(txt("Cor", 13f, DIM), 14)
@@ -173,10 +200,19 @@ class MainActivity : android.app.Activity() {
             Prefs.COLORS.forEachIndexed { i, col ->
                 addView(View(this@MainActivity).apply { background = shape(col, 20, if (p.int("color", 0) == i) Color.WHITE else Color.TRANSPARENT)
                     setOnClickListener { p.set("color", i); render() } }, LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(10) }) } }, 6)
-        b.put(a, 12)
-        b.put(btn("Testar monitor") { startMonitor() }, 14)
-        b.put(btn("Parar e restaurar", false) { startService(Intent(this, OverlayService::class.java).setAction("STOP")) }, 8)
-        b.put(btn("Redefinir posição", false) { p.set("x", 20); p.set("y", 100) }, 8)
+        val act = card().apply {
+            put(btn("Testar monitor") { startMonitor() }, 0)
+            put(btn("Parar e restaurar", false) { startService(Intent(this@MainActivity, OverlayService::class.java).setAction("STOP")) }, 8)
+            put(btn("Redefinir posição", false) { p.set("x", 20); p.set("y", 100) }, 8) }
+        place(b, listOf(
+            group("Métricas", listOf(
+                Opt("m_fps", "FPS", "Real do jogo com Shizuku", true),
+                Opt("m_cpuload", "Uso da CPU", "Percentual real", true, true),
+                Opt("m_gpu", "Uso da GPU", "Depende do aparelho", true, true),
+                Opt("m_cpu", "Frequência da CPU", "Em MHz", true),
+                Opt("m_ram", "RAM livre", "Em MB", true),
+                Opt("m_temp", "Temperatura", "Da bateria", true),
+                Opt("m_bat", "Bateria", "Nível", true))), a, act))
     }
 
     // ---------- ações ----------
