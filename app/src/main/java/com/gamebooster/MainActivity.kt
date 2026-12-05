@@ -55,7 +55,7 @@ class MainActivity : android.app.Activity() {
         private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val fillP = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val led = intArrayOf("#FF2B2B", "#FFE14A", "#20E070", "#4AF0FF", "#2F6BFF", "#FF5CFF", "#FF2B2B").map { Color.parseColor(it) }.toIntArray()
+        private val led = listOf("#FF2B2B", "#FFE14A", "#20E070", "#4AF0FF", "#2F6BFF", "#FF5CFF", "#FF2B2B").map { Color.parseColor(it) }.toIntArray()
         private var s1: SweepGradient? = null
         private var s2: SweepGradient? = null
         private var ang = 0f
