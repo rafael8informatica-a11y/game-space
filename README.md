@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="160" alt="Game Booster"></p>
+
 # Game Booster
 
 Game booster para Android inspirado no Game Space da RedMagic.
@@ -6,7 +8,11 @@ Game booster para Android inspirado no Game Space da RedMagic.
 - **Game Space**: lista de jogos com botão para otimizar e abrir.
 - **Modos**: Equilíbrio, Desempenho máximo e Bateria.
 - **Monitor flutuante** arrastável: FPS, CPU, RAM, temperatura e bateria. Toque nele para abrir o painel de modos.
-- **Menu em 3 abas** (Jogos, Turbo, Monitor) no estilo do Game Space, com grade de jogos e modo por jogo (segure o ícone).
+- **Menu com trilho lateral** (Jogos, Turbo, Monitor, Restaurar), layout horizontal em paisagem e carrossel de jogos, com modo por jogo (segure o card).
+- **Novos ajustes (Shizuku)**: encerramento profundo, bloquear dados em segundo plano, desligar localização, limitar brilho e reduzir resolução.
+- **Resolução**: escala de 0 a 100% (mínimo seguro de 25%) com a resolução e o dpi finais exibidos antes de aplicar.
+- **Mais ajustes**: limpar RAM periodicamente, proteção térmica automática, desativar desfoque de janelas e parar varreduras Wi-Fi/Bluetooth.
+- **Monitor**: uso real de CPU e GPU (quando o aparelho expõe) além de FPS.
 - **Game Turbo**: Wi-Fi de baixa latência, alerta de temperatura, travar brilho automático, zerar animações, limpar cache e compilar o jogo (Shizuku).
 - **Painel flutuante**: captura e gravação de tela (Shizuku).
 - **Personalização**: métricas, tamanho do texto, opacidade, cor e posição.

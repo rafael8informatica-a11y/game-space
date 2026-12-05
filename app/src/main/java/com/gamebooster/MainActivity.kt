@@ -3,7 +3,13 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.animation.ValueAnimator
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -13,7 +19,10 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.*
+import kotlin.math.cos
+import kotlin.math.sin
 
 class MainActivity : android.app.Activity() {
     private lateinit var p: Prefs
@@ -39,6 +48,41 @@ class MainActivity : android.app.Activity() {
         if (Sh.ready() && !physDone) { physDone = true; Thread { if (Booster.refreshPhys(p)) runOnUiThread { render() } }.start() }
     }
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); render() }
+
+    /** Logo em código: hexágono com anel de LED RGB girando, como a ventoinha da RedMagic. */
+    private inner class Logo(c: android.content.Context) : View(c) {
+        private val hexP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = RED; strokeJoin = Paint.Join.ROUND }
+        private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val fillP = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val led = intArrayOf("#FF2B2B", "#FFE14A", "#20E070", "#4AF0FF", "#2F6BFF", "#FF5CFF", "#FF2B2B").map { Color.parseColor(it) }.toIntArray()
+        private var s1: SweepGradient? = null
+        private var s2: SweepGradient? = null
+        private var ang = 0f
+        private val anim = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 3500; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
+            addUpdateListener { ang = it.animatedValue as Float; invalidate() } }
+        override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
+        override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
+        override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+            val m = w / 2f
+            s1 = SweepGradient(m, m, led, null)
+            s2 = SweepGradient(m, m, led.map { (0x5A shl 24) or (it and 0xFFFFFF) }.toIntArray(), null)
+        }
+        override fun onDraw(cv: Canvas) {
+            val k = width / 60f; val m = width / 2f
+            fun px(v: Float) = (v - 24) * k
+            hexP.strokeWidth = 5 * k
+            val hex = floatArrayOf(54f, 28f, 76.5f, 41f, 76.5f, 67f, 54f, 80f, 31.5f, 67f, 31.5f, 41f)
+            cv.drawPath(Path().apply { for (i in hex.indices step 2) { if (i == 0) moveTo(px(hex[i]), px(hex[i + 1])) else lineTo(px(hex[i]), px(hex[i + 1])) }; close() }, hexP)
+            val mat = Matrix().apply { postRotate(ang, m, m) }
+            s1?.setLocalMatrix(mat); s2?.setLocalMatrix(mat)
+            glowP.shader = s2; glowP.strokeWidth = 9 * k; cv.drawCircle(m, m, 14 * k, glowP)
+            ringP.shader = s1; ringP.strokeWidth = 5 * k; cv.drawCircle(m, m, 14 * k, ringP)
+            fillP.color = Color.parseColor("#14141A"); cv.drawCircle(m, m, 10.5f * k, fillP)
+            fillP.color = Color.parseColor("#FFD45C"); cv.drawCircle(m, m, 7.5f * k, fillP)
+        }
+    }
 
     // ---------- helpers ----------
     private fun land() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -118,7 +162,7 @@ class MainActivity : android.app.Activity() {
     private fun render() {
         root.removeAllViews()
         val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#111116")); setPadding(dp(8), dp(24), dp(8), dp(12)) }
-        rail.addView(ImageView(this).apply { try { setImageDrawable(packageManager.getApplicationIcon(packageName)) } catch (e: Exception) {} }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        rail.addView(Logo(this), LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("📊", "Monitor", 2)).forEach { (ic, n, i) ->
             rail.put(navItem(i, ic, n) { tab = i; render() }, 10) }
         rail.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
