@@ -118,7 +118,7 @@ class MainActivity : android.app.Activity() {
     private fun render() {
         root.removeAllViews()
         val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#111116")); setPadding(dp(8), dp(24), dp(8), dp(12)) }
-        rail.addView(ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        rail.addView(ImageView(this).apply { try { setImageDrawable(packageManager.getApplicationIcon(packageName)) } catch (e: Exception) {} }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("📊", "Monitor", 2)).forEach { (ic, n, i) ->
             rail.put(navItem(i, ic, n) { tab = i; render() }, 10) }
         rail.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
