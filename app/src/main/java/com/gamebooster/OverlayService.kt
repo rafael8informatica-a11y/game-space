@@ -10,12 +10,14 @@ import android.view.*
 import android.widget.*
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
     private lateinit var lp: WindowManager.LayoutParams
     private lateinit var pf: Prefs
+    private lateinit var pm: PowerManager
     private var box: LinearLayout? = null
     private var tv: TextView? = null
     private var panel: LinearLayout? = null
@@ -23,24 +25,22 @@ class OverlayService : Service() {
     private var pkg: String? = null
     private var layer: String? = null
     private var baseColor = Color.WHITE
+    private var last = ""
     @Volatile private var realFps = -1
     @Volatile private var cpuPct = -1
     @Volatile private var gpuPct = -1
+    @Volatile private var hot = false
+    @Volatile private var observing = false
+    private val frames = AtomicInteger()
     private var pTotal = 0L
     private var pIdle = 0L
-    private var hot = false
-    private var frames = 0
-    private var screenFps = 0
     private val h = Handler(Looper.getMainLooper())
     private val bg = Executors.newSingleThreadScheduledExecutor()
+    // Contagem de quadros da tela: só roda enquanto o FPS real do jogo não está disponível.
     private val frameCb = object : Choreographer.FrameCallback {
-        override fun doFrame(t: Long) { frames++; Choreographer.getInstance().postFrameCallback(this) }
-    }
-    private val tick = object : Runnable {
-        override fun run() {
-            screenFps = frames; frames = 0
-            tv?.text = build(); tv?.setTextColor(if (hot) Color.parseColor("#FF3B30") else baseColor)
-            h.postDelayed(this, 1000)
+        override fun doFrame(t: Long) {
+            if (realFps >= 0 || !pf.on("m_fps")) { observing = false; return }
+            frames.incrementAndGet(); Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
@@ -89,7 +89,7 @@ class OverlayService : Service() {
 
     private fun show() {
         if (tv != null) return
-        wm = getSystemService(WindowManager::class.java); pf = Prefs(this)
+        wm = getSystemService(WindowManager::class.java); pf = Prefs(this); pm = getSystemService(PowerManager::class.java)
         baseColor = Prefs.COLORS[pf.int("color", 0)]
         tv = TextView(this).apply {
             typeface = Typeface.MONOSPACE; textSize = pf.int("size", 12).toFloat(); setTextColor(baseColor)
@@ -132,38 +132,55 @@ class OverlayService : Service() {
             val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
             wl = applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, "gb").also { it.acquire() }
         } catch (_: Exception) {}
-        Choreographer.getInstance().postFrameCallback(frameCb)
-        h.post(tick)
-        bg.scheduleWithFixedDelay({ pollFps() }, 1, 1, TimeUnit.SECONDS)
+        bg.scheduleWithFixedDelay({ work() }, 0, 1, TimeUnit.SECONDS)
     }
 
-    /** Uma única chamada de shell por segundo: uso de CPU, uso de GPU (se o aparelho expuser) e FPS real da camada do jogo. */
-    private fun pollFps() {
-        if (!Sh.ready()) { realFps = -1; cpuPct = -1; gpuPct = -1; return }
+    /** Todo o trabalho pesado fica fora da thread principal; a tela só é atualizada quando o texto muda. */
+    private fun work() {
+        try {
+            if (!pm.isInteractive) return // tela apagada: não gasta nada
+            pollShell()
+            if (realFps < 0 && pf.on("m_fps") && !observing) h.post { observing = true; Choreographer.getInstance().postFrameCallback(frameCb) }
+            val t = build()
+            if (t != last) {
+                last = t; val col = if (hot) Color.parseColor("#FF3B30") else baseColor
+                h.post { tv?.text = t; tv?.setTextColor(col) }
+            }
+        } catch (_: Exception) {}
+    }
+
+    /** Uma única chamada de shell por ciclo: CPU, GPU e FPS real (só o que está ligado no monitor). */
+    private fun pollShell() {
+        val fps = pf.on("m_fps"); val cpu = pf.on("m_cpuload"); val gpu = pf.on("m_gpu")
+        if (!Sh.ready() || !(fps || cpu || gpu)) { realFps = -1; cpuPct = -1; gpuPct = -1; return }
         val pk = pkg
-        if (pk != null && layer == null && pf.on("m_fps")) {
+        if (fps && pk != null && layer == null) {
             val ls = Sh.exec("dumpsys SurfaceFlinger --list").lines().filter { it.contains(pk) }
             layer = ls.firstOrNull { it.startsWith("SurfaceView") } ?: ls.firstOrNull()
         }
-        val l = layer
-        val cmd = "head -n1 /proc/stat; echo GPU:\$(cat /sys/kernel/ged/hal/gpu_utilization /sys/devices/platform/*mali*/utilisation 2>/dev/null | head -n1)" +
-            (if (l != null && pf.on("m_fps")) "; dumpsys SurfaceFlinger --latency '$l'" else "")
+        val l = layer.takeIf { fps }
+        val cmd = (if (cpu) "head -n1 /proc/stat" else "echo") + "; " +
+            (if (gpu) "echo GPU:\$(cat /sys/kernel/ged/hal/gpu_utilization /sys/devices/platform/*mali*/utilisation 2>/dev/null | head -n1)" else "echo") +
+            (if (l != null) "; dumpsys SurfaceFlinger --latency '$l'" else "")
         val lines = Sh.exec(cmd).lines()
-        val c = lines.getOrNull(0)?.trim()?.split(Regex("\\s+"))?.drop(1)?.mapNotNull { it.toLongOrNull() }
-        if (c != null && c.size >= 5) {
-            val total = c.take(8).sum(); val idle = c[3] + c[4]
-            if (pTotal > 0 && total > pTotal) cpuPct = (100 * ((total - pTotal) - (idle - pIdle)) / (total - pTotal)).toInt().coerceIn(0, 100)
-            pTotal = total; pIdle = idle
-        }
-        gpuPct = Regex("\\d+").find(lines.getOrNull(1) ?: "")?.value?.toIntOrNull()?.takeIf { it in 0..100 } ?: -1
+        if (cpu) {
+            val c = lines.getOrNull(0)?.takeIf { it.startsWith("cpu") }?.trim()?.split(Regex("\\s+"))?.drop(1)?.mapNotNull { it.toLongOrNull() }
+            if (c != null && c.size >= 5) {
+                val total = c.take(8).sum(); val idle = c[3] + c[4]
+                if (pTotal > 0 && total > pTotal) cpuPct = (100 * ((total - pTotal) - (idle - pIdle)) / (total - pTotal)).toInt().coerceIn(0, 100)
+                pTotal = total; pIdle = idle
+            }
+        } else cpuPct = -1
+        gpuPct = if (gpu) Regex("\\d+").find(lines.getOrNull(1)?.removePrefix("GPU:") ?: "")?.value?.toIntOrNull()?.takeIf { it in 0..100 } ?: -1 else -1
         if (l == null) { realFps = -1; return }
         val ts = lines.drop(3).mapNotNull { it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() }.filter { it > 0 && it != Long.MAX_VALUE }
         if (ts.isEmpty()) { layer = null; realFps = -1; return }
-        val last = ts.max(); realFps = ts.count { it > last - 1_000_000_000L }
+        val newest = ts.max(); realFps = ts.count { it > newest - 1_000_000_000L }
     }
 
     private fun build(): String {
-        val l = ArrayList<String>()
+        val screenFps = frames.getAndSet(0)
+        val l = ArrayList<String>(7)
         l += "▸ ${Booster.MODES[pf.int("active", pf.int("mode", 0))]}"
         if (pf.on("m_fps")) l += if (realFps >= 0) "FPS  $realFps" else "FPS* $screenFps (tela)"
         if (pf.on("m_cpu")) l += "CPU  ${cpuMhz()} MHz"
@@ -184,7 +201,8 @@ class OverlayService : Service() {
     } catch (e: Exception) { 0 }
 
     override fun onDestroy() {
-        h.removeCallbacks(tick); bg.shutdownNow(); Choreographer.getInstance().removeFrameCallback(frameCb)
+        bg.shutdownNow(); h.removeCallbacksAndMessages(null)
+        Choreographer.getInstance().removeFrameCallback(frameCb)
         box?.let { wm.removeView(it) }; box = null; tv = null; panel = null
         try { wl?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
         val c = applicationContext; Thread { Booster.restore(c) }.start(); super.onDestroy()

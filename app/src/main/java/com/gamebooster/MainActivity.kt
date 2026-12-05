@@ -33,7 +33,11 @@ class MainActivity : android.app.Activity() {
         setContentView(root)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
     }
-    override fun onResume() { super.onResume(); render() }
+    private var physDone = false
+    override fun onResume() {
+        super.onResume(); render()
+        if (Sh.ready() && !physDone) { physDone = true; Thread { if (Booster.refreshPhys(p)) runOnUiThread { render() } }.start() }
+    }
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); render() }
 
     // ---------- helpers ----------
@@ -77,6 +81,20 @@ class MainActivity : android.app.Activity() {
                 override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) { p.set(key, v + min); lab.text = "$title: ${v + min}$unit" }
                 override fun onStartTrackingTouch(s: SeekBar?) {}
                 override fun onStopTrackingTouch(s: SeekBar?) {} }) }, 0)
+    }
+
+    /** Escala de 0 a 100% com a resolução final calculada ao vivo. */
+    private fun resBar(into: LinearLayout) {
+        val lab = txt("", 13f, DIM); val info = txt("", 12f, Color.WHITE)
+        fun upd() { lab.text = "Escala da resolução: ${p.int("resscale", 85)}%"; info.text = Booster.resInfo(this, p) }
+        upd(); into.put(lab, 10)
+        into.put(SeekBar(this).apply { max = 100; progress = p.int("resscale", 85)
+            progressTintList = ColorStateList.valueOf(RED); thumbTintList = ColorStateList.valueOf(RED)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) { p.set("resscale", v); upd() }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {} }) }, 0)
+        into.put(info, 4)
     }
 
     /** Em paisagem, distribui os cards em duas colunas. */
@@ -186,7 +204,7 @@ class MainActivity : android.app.Activity() {
                 Opt("opt_res", "Reduzir resolução", "Menos carga na GPU · pode reiniciar apps abertos", false, true),
                 Opt("opt_anim", "Zerar animações do sistema", "Interface mais leve", false, true),
                 Opt("opt_loc", "Desligar localização", "Menos processos em segundo plano", false, true))) {
-                bar(it, "Brilho no jogo", "bright", 100, 50, 10, "%"); bar(it, "Escala da resolução", "resscale", 100, 85, 60, "%") },
+                bar(it, "Brilho no jogo", "bright", 100, 50, 10, "%"); resBar(it) },
             group("Temperatura", listOf(Opt("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", true))) {
                 bar(it, "Limite", "tempmax", 50, 42, 36, "°C") }))
     }
