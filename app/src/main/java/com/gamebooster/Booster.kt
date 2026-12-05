@@ -58,6 +58,72 @@ object Booster {
         return "RAM: ${before}MB → ${freeMb(c)}MB livres"
     }
 
+    // ---------- informações e ferramentas ----------
+    fun ramInfo(c: Context): Pair<Long, Long> {
+        val mi = ActivityManager.MemoryInfo(); c.getSystemService(ActivityManager::class.java).getMemoryInfo(mi)
+        return Pair(mi.availMem / 1048576, mi.totalMem / 1048576)
+    }
+    fun storageInfo(): Pair<Long, Long> {
+        val s = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+        return Pair(s.availableBytes / 1048576, s.totalBytes / 1048576)
+    }
+    fun clearCaches(): String = if (!Sh.ready()) "Requer Shizuku" else { Sh.exec("pm trim-caches 8G"); "Cache do sistema limpo" }
+
+    /** Otimização rápida: só limpeza (não altera resolução, brilho nem outros ajustes do sistema). */
+    fun quick(c: Context, p: Prefs): String {
+        val log = ArrayList<String>()
+        if (Sh.ready()) {
+            Sh.exec((if (p.on("opt_kill")) "am kill-all; " else "") + "pm trim-caches 8G"); log += "Cache do sistema limpo"
+        }
+        log += kill(c, null)
+        return log.joinToString("\n")
+    }
+
+    /** Ping completo (n pacotes) usando o comando ping do sistema. */
+    fun ping(host: String, n: Int): String = try {
+        val pr = ProcessBuilder("ping", "-c", "$n", "-W", "2", host).redirectErrorStream(true).start()
+        val out = pr.inputStream.bufferedReader().readText(); pr.waitFor()
+        val rtt = Regex("= ([\\d.]+)/([\\d.]+)/([\\d.]+)").find(out)
+        val loss = Regex("(\\d+)% packet loss").find(out)?.groupValues?.get(1) ?: "?"
+        if (rtt != null) "Mín ${rtt.groupValues[1]} · Média ${rtt.groupValues[2]} · Máx ${rtt.groupValues[3]} ms · perda $loss%" else "Sem resposta (perda $loss%)"
+    } catch (e: Exception) { "Não foi possível executar o ping" }
+
+    /** Ping de um pacote, em ms (-1 se falhar). */
+    fun pingOnce(host: String): Int = try {
+        val pr = ProcessBuilder("ping", "-c", "1", "-W", "1", host).redirectErrorStream(true).start()
+        val out = pr.inputStream.bufferedReader().readText(); pr.waitFor()
+        Regex("time=([\\d.]+)").find(out)?.groupValues?.get(1)?.toDouble()?.toInt() ?: -1
+    } catch (e: Exception) { -1 }
+
+    /** Troca a resolução na hora (100 = original). Exige Shizuku; é desfeita ao fechar o monitor ou em Restaurar. */
+    fun setResolution(c: Context, p: Prefs, pct: Int): String {
+        if (!Sh.ready()) return "Requer Shizuku"
+        if (pct >= 100) { Sh.exec("wm size reset; wm density reset"); changed -= "res"; return "Resolução original" }
+        if (!phys(c, p).exact && !refreshPhys(p)) return "Não foi possível ler a tela física"
+        val ph = phys(c, p); val sc = pct.coerceIn(MIN_SCALE, 100)
+        Sh.exec("wm size ${size(ph.w, sc)}x${size(ph.h, sc)}; wm density ${(ph.d * sc / 100).coerceAtLeast(120)}"); changed += "res"
+        return "Resolução ${size(ph.w, sc)}×${size(ph.h, sc)} ($sc%)"
+    }
+
+    /** Brilho fixo em %, com o valor anterior guardado para restaurar. Exige Shizuku. */
+    fun setBrightness(p: Prefs, pct: Int): String {
+        if (!Sh.ready()) return "Requer Shizuku"
+        if (snap == null) snap = readSnap(p)
+        Sh.exec("settings put system screen_brightness_mode 0; settings put system screen_brightness ${pct * 255 / 100}")
+        changed += "br"; changed += "bv"
+        return "Brilho em $pct%"
+    }
+
+    /** Liga/desliga o Não perturbe durante o jogo. */
+    fun toggleDnd(c: Context): String {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        if (!nm.isNotificationPolicyAccessGranted) return "Permita o acesso ao Não perturbe no app"
+        return if (nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL) {
+            if (prevFilter == -1) prevFilter = NotificationManager.INTERRUPTION_FILTER_ALL
+            nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY); "Não perturbe ligado"
+        } else { nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL); "Não perturbe desligado" }
+    }
+
     // ---------- aplicar modo ----------
     private fun g(t: String, c: String) = "echo $t:\$($c)"
     private fun readSnap(p: Prefs): Snap {

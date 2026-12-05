@@ -1,6 +1,7 @@
 package com.gamebooster
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.animation.ValueAnimator
@@ -12,7 +13,11 @@ import android.graphics.Path
 import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -128,19 +133,19 @@ class MainActivity : android.app.Activity() {
         root.removeAllViews()
         val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#111116")); setPadding(dp(8), dp(24), dp(8), dp(12)) }
         rail.addView(LogoView(this, true, true).apply { setOnClickListener { modesDialog() } }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("📊", "Monitor", 2)).forEach { (ic, n, i) ->
+        listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("🧹", "Limpeza", 2), Triple("🌐", "Rede", 3), Triple("📊", "Monitor", 4)).forEach { (ic, n, i) ->
             rail.put(navItem(i, ic, n) { tab = i; render() }, 10) }
         rail.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
         rail.put(navItem(-1, "↺", "Restaurar") {
             Thread { Booster.restore(applicationContext, true) }.start()
             Toast.makeText(this, "Ajustes do sistema restaurados", Toast.LENGTH_SHORT).show() }, 0)
-        root.addView(rail, LinearLayout.LayoutParams(dp(if (land()) 96 else 78), -1))
+        root.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; isFillViewport = true; setBackgroundColor(Color.parseColor("#111116")); addView(rail) }, LinearLayout.LayoutParams(dp(if (land()) 96 else 78), -1))
 
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(4))
             addView(txt("GAME SPACE", 24f, RED, true)); addView(txt("Game Turbo  ·  ${Booster.MODES[p.int("mode", 0)]}", 12f, DIM)) })
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(20)) }
-        when (tab) { 0 -> home(body); 1 -> turbo(body); else -> monitor(body) }
+        when (tab) { 0 -> home(body); 1 -> turbo(body); 2 -> cleaner(body); 3 -> network(body); else -> monitor(body) }
         content.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(content, LinearLayout.LayoutParams(0, -1, 1f))
     }
@@ -159,6 +164,8 @@ class MainActivity : android.app.Activity() {
             status("Não perturbe", nm.isNotificationPolicyAccessGranted) { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
         ).forEach { chips.addView(it, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }) }
         b.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, 4)
+        b.put(turboButton(), 16)
+        b.put(statusCard(), 14)
 
         val seg = LinearLayout(this).apply {
             background = shape(CARD, 14)
@@ -225,7 +232,7 @@ class MainActivity : android.app.Activity() {
     // ---------- aba Monitor ----------
     private fun monitor(b: LinearLayout) {
         val a = card("Aparência")
-        bar(a, "Tamanho do texto", "size", 24, 12, 8, "sp"); bar(a, "Opacidade do fundo", "alpha", 100, 60, 0, "%")
+        bar(a, "Tamanho do texto", "size", 24, 14, 8, "sp"); bar(a, "Opacidade do fundo", "alpha", 100, 60, 0, "%")
         a.put(txt("Cor", 13f, DIM), 14)
         a.put(LinearLayout(this).apply {
             Prefs.COLORS.forEachIndexed { i, col ->
@@ -239,14 +246,112 @@ class MainActivity : android.app.Activity() {
             group("Janelas flutuantes", listOf(
                 Opt("opt_bubble", "Botão circular com a logo", "Modos de otimização, RAM, captura e gravação", true),
                 Opt("opt_monitor", "Monitor de desempenho", "FPS, CPU, GPU, RAM e temperatura", true))),
+            group("Atalhos do painel (botão circular)", listOf(
+                Opt("qa_ram", "Limpar RAM", "Limpeza de memória em um toque", true),
+                Opt("qa_cache", "Limpar cache", "Cache do sistema", true, true),
+                Opt("qa_ping", "Teste de ping", "Latência até o servidor escolhido", true),
+                Opt("qa_shot", "Captura de tela", "Salva em Pictures/GameBooster", true, true),
+                Opt("qa_rec", "Gravar tela", "Até 3 minutos", true, true),
+                Opt("qa_res", "Resolução rápida", "Alterna 100, 85, 70 e 50%", true, true),
+                Opt("qa_bri", "Brilho rápido", "Alterna 30, 60 e 100%", true, true),
+                Opt("qa_dnd", "Não perturbe", "Liga e desliga durante o jogo", true))),
             group("Métricas", listOf(
                 Opt("m_fps", "FPS", "Real do jogo com Shizuku", true),
                 Opt("m_cpuload", "Uso da CPU", "Percentual real", true, true),
                 Opt("m_gpu", "Uso da GPU", "Depende do aparelho", true, true),
+                Opt("m_ping", "Ping", "Latência até o servidor escolhido (aba Rede)", true),
+                Opt("m_net", "Velocidade da rede", "Download e upload em tempo real", true),
                 Opt("m_cpu", "Frequência da CPU", "Em MHz", true),
                 Opt("m_ram", "RAM livre", "Em MB", true),
                 Opt("m_temp", "Temperatura", "Da bateria", true),
                 Opt("m_bat", "Bateria", "Nível", true))), a, act))
+    }
+
+    // ---------- painel, limpeza e rede ----------
+    private fun meter(title: String, value: String, pct: Int): View {
+        val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL; l.setPadding(0, dp(8), 0, dp(8))
+        val top = LinearLayout(this); top.addView(txt(title, 14f), LinearLayout.LayoutParams(0, -2, 1f)); top.addView(txt(value, 13f, DIM))
+        l.addView(top)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.max = 100; bar.progress = pct.coerceIn(0, 100)
+        bar.progressTintList = ColorStateList.valueOf(if (pct > 85) RED else Color.parseColor("#20E070"))
+        l.addView(bar, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(6) })
+        return l
+    }
+
+    private fun statusCard(): View {
+        val (fr, tr) = Booster.ramInfo(this); val (fs, ts) = Booster.storageInfo()
+        val bat = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val lvl = bat?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
+        val tc = (bat?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0
+        val c = card("Status do aparelho")
+        c.addView(meter("Memória RAM", "${tr - fr} / $tr MB", (100 * (tr - fr) / tr).toInt()))
+        c.addView(meter("Armazenamento", "${(ts - fs) / 1024} / ${ts / 1024} GB", (100 * (ts - fs) / ts).toInt()))
+        c.addView(meter("Bateria · $tc°C", "$lvl%", lvl))
+        return c
+    }
+
+    private fun turboButton(): View {
+        val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL; l.gravity = Gravity.CENTER_HORIZONTAL
+        l.addView(LogoView(this, true, true).apply { setOnClickListener { bgRun("Otimizando…") { Booster.quick(this@MainActivity, p) } } }, LinearLayout.LayoutParams(dp(110), dp(110)))
+        l.addView(txt("TOQUE PARA OTIMIZAR", 12f, Color.WHITE, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
+        l.addView(txt("Limpa RAM e cache sem alterar o sistema", 11f, DIM))
+        return l
+    }
+
+    private fun bgRun(msg: String, f: () -> String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        Thread { val r = f(); runOnUiThread { Toast.makeText(this, r, Toast.LENGTH_LONG).show(); render() } }.start()
+    }
+
+    private fun cleaner(b: LinearLayout) {
+        val (fr, tr) = Booster.ramInfo(this); val (fs, ts) = Booster.storageInfo()
+        val quick = card("Otimização rápida")
+        quick.put(txt("Limpa a RAM e o cache do sistema (cache exige Shizuku).", 12f, DIM), 4)
+        quick.put(btn("Otimizar agora") { bgRun("Otimizando…") { Booster.quick(this, p) } }, 10)
+        val ram = card("Memória")
+        ram.addView(meter("RAM em uso", "${tr - fr} / $tr MB", (100 * (tr - fr) / tr).toInt()))
+        ram.put(btn("Limpar RAM agora") { bgRun("Limpando…") { Booster.kill(this, null) } }, 8)
+        val sto = card("Armazenamento")
+        sto.addView(meter("Espaço usado", "${(ts - fs) / 1024} / ${ts / 1024} GB", (100 * (ts - fs) / ts).toInt()))
+        sto.put(btn("Limpar cache do sistema") { bgRun("Limpando…") { Booster.clearCaches() } }, 8)
+        sto.put(btn("Compilar jogos da lista (Shizuku)", false) {
+            if (!Sh.ready()) Toast.makeText(this, "Requer Shizuku", Toast.LENGTH_SHORT).show()
+            else bgRun("Compilando… pode levar alguns minutos") { p.games.forEach { Booster.compile(it) }; "Jogos compilados" } }, 8)
+        place(b, listOf(quick, ram, sto))
+    }
+
+    private var pingRes = ""
+    private fun network(b: LinearLayout) {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val tipo = when {
+            caps == null -> "Sem conexão"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Dados móveis"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Outra"
+        }
+        val con = card("Conexão")
+        con.put(txt("Tipo: $tipo", 14f), 6)
+        if (tipo == "Wi-Fi") try {
+            @Suppress("DEPRECATION") val wi = applicationContext.getSystemService(WifiManager::class.java).connectionInfo
+            con.put(txt("Sinal: ${wi.rssi} dBm · Link: ${wi.linkSpeed} Mbps", 13f, DIM), 6)
+        } catch (_: Exception) {}
+        val ping = card("Teste de ping")
+        val seg = LinearLayout(this); seg.background = shape(BG, 12)
+        arrayOf("Google", "Cloudflare", "Quad9").forEachIndexed { i, n ->
+            val sel = p.int("pinghost", 0) == i
+            seg.addView(txt(n, 13f, Color.WHITE, sel).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); if (sel) background = shape(RED, 12)
+                setOnClickListener { p.set("pinghost", i); render() } }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        ping.put(seg, 10)
+        val out = txt(pingRes, 13f, Color.WHITE)
+        ping.put(btn("Testar agora") {
+            out.text = "Testando…"
+            Thread { val r = Booster.ping(Prefs.HOSTS[p.int("pinghost", 0)], 5); runOnUiThread { pingRes = r; out.text = r } }.start() }, 10)
+        ping.put(out, 10)
+        place(b, listOf(con, ping))
     }
 
     // ---------- ações ----------
