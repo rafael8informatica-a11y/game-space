@@ -50,7 +50,7 @@ class MainActivity : android.app.Activity() {
     private var physDone = false
     override fun onResume() {
         super.onResume(); render()
-        if (Sh.ready() && !physDone) { physDone = true; Thread { if (Booster.refreshPhys(p)) runOnUiThread { render() } }.start() }
+        if (Sh.ready() && !physDone) { physDone = true; Thread { Booster.refreshRoot(p); Booster.refreshPhys(p); runOnUiThread { render() } }.start() }
     }
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); render() }
 
@@ -191,6 +191,7 @@ class MainActivity : android.app.Activity() {
         addView(txt(label(pkg), 13f, Color.WHITE, true).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val o = p.int("mode_$pkg", -1)
         addView(txt(if (o >= 0) "● ${Booster.MODES[o]}" else Booster.MODES[effMode(pkg)], 11f, if (o >= 0) RED else DIM).apply { gravity = Gravity.CENTER; maxLines = 1 })
+        p.int("time_$pkg", 0).takeIf { it > 0 }?.let { addView(txt("⏱ ${it / 60}h ${it % 60}min", 11f, DIM).apply { gravity = Gravity.CENTER }) }
         addView(btn("JOGAR") { launch(pkg) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         setOnLongClickListener { gameMenu(pkg); true }
     }
@@ -205,25 +206,38 @@ class MainActivity : android.app.Activity() {
     // ---------- aba Turbo ----------
     private fun turbo(b: LinearLayout) {
         place(b, listOf(
+            presetsCard(),
             group("Desempenho", listOf(
                 Opt("opt_ram", "Liberar RAM", "Encerra apps em segundo plano", true),
                 Opt("opt_kill", "Encerramento profundo", "Mata processos em cache (am kill-all)", true, true),
                 Opt("opt_cache", "Limpar cache do sistema", "Libera armazenamento ao iniciar", false, true),
                 Opt("opt_awake", "Tela sempre ligada", "Evita apagar a tela na partida", true),
-                Opt("opt_autoclean", "Limpar RAM a cada 5 min", "Mantém a memória livre durante a partida", false))),
+                Opt("opt_autoclean", "Limpar RAM a cada 5 min", "Só limpa se a RAM livre estiver baixa", false),
+                Opt("opt_vol", "Volume de mídia no jogo", "Define ao iniciar e restaura depois", false))) {
+                bar(it, "Limpar RAM só se livre abaixo de", "ramthr", 60, 30, 10, "%"); bar(it, "Volume no jogo", "vol", 100, 70, 0, "%") },
+            group("Clock máximo (CPU · GPU · RAM)", listOf(
+                Opt("opt_cpu_max", "Forçar clock máximo da CPU", "Fixa a frequência no máximo (modo Desempenho máximo)", false, true),
+                Opt("opt_gpu_max", "Forçar clock máximo da GPU", "Mais FPS em jogos pesados, com mais calor", false, true),
+                Opt("opt_ram_max", "Forçar clock máximo da memória", "Barramento da RAM na frequência máxima", false, true),
+                Opt("opt_thermaloff", "Ignorar limites térmicos do sistema", "Evita reduzir o desempenho por temperatura (o kernel continua protegendo)", false, true))) {
+                it.put(txt(clockStatus(), 12f, if (Booster.isRoot(p)) Color.parseColor("#20E070") else DIM), 10)
+                it.put(btn("Diagnóstico de clock (o que o aparelho permite)", false) { clockDiag() }, 8) },
             group("Rede e notificações", listOf(
                 Opt("opt_dnd", "Bloquear notificações", "Não perturbe durante o jogo", true),
                 Opt("opt_wifi", "Wi-Fi de baixa latência", "Reduz o ping em jogos online", true),
                 Opt("opt_data", "Bloquear dados em segundo plano", "Economia de dados durante o jogo", false, true),
-                Opt("opt_scan", "Parar varreduras Wi-Fi/Bluetooth", "Menos atividade em segundo plano", false, true))),
+                Opt("opt_scan", "Parar varreduras Wi-Fi/Bluetooth", "Menos atividade em segundo plano", false, true),
+                Opt("opt_mdata", "Desligar dados móveis", "Joga só no Wi-Fi, sem trocar de rede", false, true),
+                Opt("opt_bt", "Desligar Bluetooth", "Atenção: desconecta fones sem fio", false, true))),
             group("Tela e sistema", listOf(
                 Opt("opt_brightness", "Travar brilho automático", "Desliga o brilho adaptativo", false, true),
                 Opt("opt_brlimit", "Limitar brilho", "Menos calor e consumo", false, true),
                 Opt("opt_res", "Reduzir resolução", "Menos carga na GPU · pode reiniciar apps abertos", false, true),
                 Opt("opt_anim", "Zerar animações do sistema", "Interface mais leve", false, true),
                 Opt("opt_loc", "Desligar localização", "Menos processos em segundo plano", false, true),
-                Opt("opt_blur", "Desativar desfoque de janelas", "Menos carga na GPU (Android 12+)", false, true))) {
-                bar(it, "Brilho no jogo", "bright", 100, 50, 10, "%"); resBar(it) },
+                Opt("opt_blur", "Desativar desfoque de janelas", "Menos carga na GPU (Android 12+)", false, true),
+                Opt("opt_touches", "Mostrar toques na tela", "Opção de desenvolvedor", false, true))) {
+                bar(it, "Brilho no jogo", "bright", 100, 50, 10, "%"); resBar(it); bar(it, "Escala das animações (quando ativo)", "animscale", 150, 0, 0, "%"); hzSeg(it) },
             group("Temperatura", listOf(Opt("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", true),
                 Opt("opt_thermal", "Proteção térmica", "Volta ao Equilíbrio se esquentar por 30 s no modo máximo", false))) {
                 bar(it, "Limite", "tempmax", 50, 42, 36, "°C") }))
@@ -233,6 +247,8 @@ class MainActivity : android.app.Activity() {
     private fun monitor(b: LinearLayout) {
         val a = card("Aparência")
         bar(a, "Tamanho do texto", "size", 24, 14, 8, "sp"); bar(a, "Opacidade do fundo", "alpha", 100, 60, 0, "%")
+        a.addView(row(Opt("mhoriz", "Monitor em uma linha", "Layout horizontal compacto", false)))
+        rateSeg(a)
         a.put(txt("Cor", 13f, DIM), 14)
         a.put(LinearLayout(this).apply {
             Prefs.COLORS.forEachIndexed { i, col ->
@@ -255,13 +271,16 @@ class MainActivity : android.app.Activity() {
                 Opt("qa_rec", "Gravar tela", "Até 3 minutos", true, true),
                 Opt("qa_res", "Resolução rápida", "Alterna 100, 85, 70 e 50%", true, true),
                 Opt("qa_bri", "Brilho rápido", "Alterna 30, 60 e 100%", true, true),
-                Opt("qa_dnd", "Não perturbe", "Liga e desliga durante o jogo", true))),
+                Opt("qa_dnd", "Não perturbe", "Liga e desliga durante o jogo", true),
+                Opt("qa_clock", "Clock máximo", "CPU, GPU e RAM (precisa de root)", true, true))),
             group("Métricas", listOf(
                 Opt("m_fps", "FPS", "Real do jogo com Shizuku", true),
                 Opt("m_cpuload", "Uso da CPU", "Percentual real", true, true),
                 Opt("m_gpu", "Uso da GPU", "Depende do aparelho", true, true),
                 Opt("m_ping", "Ping", "Latência até o servidor escolhido (aba Rede)", true),
                 Opt("m_net", "Velocidade da rede", "Download e upload em tempo real", true),
+                Opt("m_time", "Tempo de jogo", "Cronômetro da sessão", false),
+                Opt("m_power", "Consumo da bateria", "Watts e mA em tempo real", false),
                 Opt("m_cpu", "Frequência da CPU", "Em MHz", true),
                 Opt("m_ram", "RAM livre", "Em MB", true),
                 Opt("m_temp", "Temperatura", "Da bateria", true),
@@ -311,15 +330,19 @@ class MainActivity : android.app.Activity() {
         quick.put(txt("Limpa a RAM e o cache do sistema (cache exige Shizuku).", 12f, DIM), 4)
         quick.put(btn("Otimizar agora") { bgRun("Otimizando…") { Booster.quick(this, p) } }, 10)
         val ram = card("Memória")
+        ram.put(txt("Encerra só os apps que mais gastam memória (Shizuku) e respeita os protegidos. Sem Shizuku, encerra os apps em segundo plano.", 12f, DIM), 4)
         ram.addView(meter("RAM em uso", "${tr - fr} / $tr MB", (100 * (tr - fr) / tr).toInt()))
-        ram.put(btn("Limpar RAM agora") { bgRun("Limpando…") { Booster.kill(this, null) } }, 8)
+        ram.put(btn("Limpar RAM agora") { bgRun("Limpando…") { Booster.kill(this, null, true) } }, 8)
         val sto = card("Armazenamento")
         sto.addView(meter("Espaço usado", "${(ts - fs) / 1024} / ${ts / 1024} GB", (100 * (ts - fs) / ts).toInt()))
         sto.put(btn("Limpar cache do sistema") { bgRun("Limpando…") { Booster.clearCaches() } }, 8)
         sto.put(btn("Compilar jogos da lista (Shizuku)", false) {
             if (!Sh.ready()) Toast.makeText(this, "Requer Shizuku", Toast.LENGTH_SHORT).show()
             else bgRun("Compilando… pode levar alguns minutos") { p.games.forEach { Booster.compile(it) }; "Jogos compilados" } }, 8)
-        place(b, listOf(quick, ram, sto))
+        val prot = card("Apps protegidos")
+        prot.put(txt("Nunca são encerrados na limpeza (ex.: WhatsApp, música). Teclado e tela inicial já são protegidos. Protegidos: ${p.protectedApps.size}.", 12f, DIM), 4)
+        prot.put(btn("Escolher apps protegidos", false) { pickProtected() }, 10)
+        place(b, listOf(quick, ram, prot, sto))
     }
 
     private var pingRes = ""
@@ -355,6 +378,78 @@ class MainActivity : android.app.Activity() {
         place(b, listOf(con, ping))
     }
 
+    // ---------- perfis, taxa de atualização e apps protegidos ----------
+    private fun preset(name: String, mode: Int, on: List<String>, off: List<String>, ints: Map<String, Int>) {
+        p.set("mode", mode); on.forEach { p.set(it, true) }; off.forEach { p.set(it, false) }; ints.forEach { (k, v) -> p.set(k, v) }
+        Toast.makeText(this, "Perfil $name aplicado", Toast.LENGTH_SHORT).show(); render()
+    }
+
+    private fun presetsCard(): View {
+        val c = card("Perfis prontos")
+        c.put(txt("Um toque configura vários ajustes de uma vez. Depois você pode mexer em cada um.", 12f, DIM), 4)
+        c.put(btn("🏆  Competitivo") { preset("Competitivo", 1,
+            listOf("opt_ram", "opt_kill", "opt_dnd", "opt_wifi", "opt_awake", "opt_brightness", "opt_anim", "opt_blur", "opt_scan", "opt_res", "opt_mdata"),
+            listOf("opt_brlimit"), mapOf("resscale" to 85, "animscale" to 0, "hz" to 90, "ramthr" to 35)) }, 10)
+        c.put(btn("🎮  Casual", false) { preset("Casual", 0,
+            listOf("opt_ram", "opt_dnd", "opt_wifi", "opt_awake"),
+            listOf("opt_res", "opt_anim", "opt_blur", "opt_scan", "opt_mdata", "opt_brightness", "opt_brlimit"), mapOf("hz" to 0, "ramthr" to 30)) }, 8)
+        c.put(btn("🔋  Economia", false) { preset("Economia", 2,
+            listOf("opt_dnd", "opt_brlimit", "opt_loc", "opt_scan"),
+            listOf("opt_res", "opt_anim", "opt_ram", "opt_kill"), mapOf("bright" to 40, "hz" to 60)) }, 8)
+        return c
+    }
+
+    private fun segRow(into: LinearLayout, key: String, opts: List<Pair<Int, String>>, def: Int) {
+        val seg = LinearLayout(this); seg.background = shape(BG, 12)
+        opts.forEach { (v, n) ->
+            val sel = p.int(key, def) == v
+            seg.addView(txt(n, 13f, Color.WHITE, sel).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); if (sel) background = shape(RED, 12)
+                setOnClickListener { p.set(key, v); render() } }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        into.put(seg, 6)
+    }
+
+    private fun clockDiag() {
+        if (!Sh.ready()) { Toast.makeText(this, "Requer Shizuku", Toast.LENGTH_SHORT).show(); return }
+        Toast.makeText(this, "Verificando…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val out = Booster.clockDiag()
+            runOnUiThread {
+                val t = TextView(this).apply { text = out; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(Color.WHITE); setTextIsSelectable(true); setPadding(dp(16), dp(12), dp(16), dp(12)) }
+                AlertDialog.Builder(this).setTitle("Diagnóstico de clock").setView(ScrollView(this).apply { addView(t) }).setPositiveButton("OK", null).show()
+            }
+        }.start()
+    }
+
+    private fun clockStatus(): String = when {
+        !Sh.ready() -> "Requer Shizuku."
+        p.int("isroot", -1) < 0 -> "Verificando permissões…"
+        Booster.isRoot(p) -> "Shizuku em modo root ✓ — o clock máximo pode ser aplicado. Mais clock gera mais calor e consome mais bateria."
+        else -> "Shizuku sem root: em geral o Android nega a troca de clock, mas alguns aparelhos liberam alguns itens. O app tenta e mostra o resultado; o Diagnóstico mostra o que o seu aparelho aceita."
+    }
+
+    private fun hzSeg(into: LinearLayout) {
+        into.put(txt("Taxa de atualização da tela", 13f, DIM), 12)
+        segRow(into, "hz", listOf(0 to "Auto", 60 to "60 Hz", 90 to "90 Hz"), 0)
+        into.put(txt("Em Auto, cada modo define a taxa. Exige Shizuku e suporte da tela.", 11f, DIM), 4)
+    }
+
+    private fun rateSeg(into: LinearLayout) {
+        into.put(txt("Atualização do monitor (maior intervalo = mais leve)", 13f, DIM), 12)
+        segRow(into, "mrate", listOf(1000 to "1 s", 2000 to "2 s", 5000 to "5 s"), 1000)
+    }
+
+    private fun pickProtected() {
+        val raw = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.activityInfo.packageName }.filter { it != packageName }.distinct()
+        val names = raw.associateWith { label(it) }
+        val apps = raw.sortedBy { names[it]!!.lowercase() }
+        val sel = BooleanArray(apps.size) { apps[it] in p.protectedApps }
+        AlertDialog.Builder(this).setTitle("Apps protegidos (nunca encerrados)")
+            .setMultiChoiceItems(apps.map { names[it]!! }.toTypedArray(), sel) { _, i, v -> sel[i] = v }
+            .setPositiveButton("OK") { _, _ -> p.protectedApps = apps.filterIndexed { i, _ -> sel[i] }.toSet(); render() }.show()
+    }
+
     // ---------- ações ----------
     private fun startMonitor(pkg: String? = null) {
         if (!Settings.canDrawOverlays(this)) { Toast.makeText(this, "Permita o overlay primeiro", Toast.LENGTH_SHORT).show(); return }
@@ -375,13 +470,18 @@ class MainActivity : android.app.Activity() {
 
     private fun gameMenu(pkg: String) {
         AlertDialog.Builder(this).setTitle(label(pkg))
-            .setItems(arrayOf("Modo deste jogo", "Compilar para desempenho (Shizuku)", "Remover da lista")) { _, w ->
+            .setItems(arrayOf("Modo deste jogo", "Compilar para desempenho (Shizuku)", "Limpar cache do jogo (Shizuku)", "Forçar parada (Shizuku)", "Informações do app", "Remover da lista")) { _, w ->
                 when (w) {
                     0 -> AlertDialog.Builder(this).setTitle("Modo deste jogo")
                         .setSingleChoiceItems(arrayOf("Usar o modo global") + Booster.MODES, p.int("mode_$pkg", -1) + 1) { d, i -> p.set("mode_$pkg", i - 1); d.dismiss(); render() }.show()
                     1 -> if (!Sh.ready()) Toast.makeText(this, "Requer Shizuku", Toast.LENGTH_SHORT).show() else {
                         Toast.makeText(this, "Compilando… pode levar alguns minutos", Toast.LENGTH_LONG).show()
                         Thread { Booster.compile(pkg); runOnUiThread { Toast.makeText(this, "Compilação concluída", Toast.LENGTH_SHORT).show() } }.start() }
+                    2 -> if (!Sh.ready()) Toast.makeText(this, "Requer Shizuku", Toast.LENGTH_SHORT).show()
+                        else bgRun("Limpando cache do jogo…") { Sh.exec("rm -rf /sdcard/Android/data/$pkg/cache/*"); "Cache do jogo limpo" }
+                    3 -> if (!Sh.ready()) Toast.makeText(this, "Requer Shizuku", Toast.LENGTH_SHORT).show()
+                        else bgRun("Encerrando…") { Sh.exec("am force-stop $pkg"); "${label(pkg)} encerrado" }
+                    4 -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
                     else -> { p.games = p.games - pkg; render() }
                 }
             }.show()

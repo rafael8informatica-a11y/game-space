@@ -11,6 +11,9 @@ class LogoView(c: Context, private val animated: Boolean = true, private val dis
     private val ringP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glowP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val fillP = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val hexPath = Path()
+    private val mat = Matrix()
+    private val hex = floatArrayOf(54f, 28f, 76.5f, 41f, 76.5f, 67f, 54f, 80f, 31.5f, 67f, 31.5f, 41f)
     private val led = listOf("#FF2B2B", "#FFE14A", "#20E070", "#4AF0FF", "#2F6BFF", "#FF5CFF", "#FF2B2B").map { Color.parseColor(it) }.toIntArray()
     private var s1: SweepGradient? = null
     private var s2: SweepGradient? = null
@@ -19,7 +22,12 @@ class LogoView(c: Context, private val animated: Boolean = true, private val dis
         duration = 3500; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
         addUpdateListener { ang = it.animatedValue as Float; invalidate() } }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (animated) anim.start() }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); if (animated && windowVisibility == VISIBLE) anim.start() }
+    // Só anima enquanto está visível: com o app em segundo plano (jogando) não gasta CPU.
+    override fun onWindowVisibilityChanged(v: Int) {
+        super.onWindowVisibilityChanged(v)
+        if (animated) { if (v == VISIBLE) { if (!anim.isRunning) anim.start() } else anim.cancel() }
+    }
     override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         val m = w / 2f
@@ -35,9 +43,8 @@ class LogoView(c: Context, private val animated: Boolean = true, private val dis
             hexP.color = Color.parseColor("#E4002B")
         }
         hexP.strokeWidth = 5 * k
-        val hex = floatArrayOf(54f, 28f, 76.5f, 41f, 76.5f, 67f, 54f, 80f, 31.5f, 67f, 31.5f, 41f)
-        cv.drawPath(Path().apply { for (i in hex.indices step 2) { if (i == 0) moveTo(px(hex[i]), px(hex[i + 1])) else lineTo(px(hex[i]), px(hex[i + 1])) }; close() }, hexP)
-        val mat = Matrix().apply { postRotate(ang, m, m) }
+        hexPath.reset(); for (i in hex.indices step 2) { if (i == 0) hexPath.moveTo(px(hex[i]), px(hex[i + 1])) else hexPath.lineTo(px(hex[i]), px(hex[i + 1])) }; hexPath.close(); cv.drawPath(hexPath, hexP)
+        mat.reset(); mat.postRotate(ang, m, m)
         s1?.setLocalMatrix(mat); s2?.setLocalMatrix(mat)
         glowP.shader = s2; glowP.strokeWidth = 9 * k; cv.drawCircle(m, m, 14 * k, glowP)
         ringP.shader = s1; ringP.strokeWidth = 5 * k; cv.drawCircle(m, m, 14 * k, ringP)

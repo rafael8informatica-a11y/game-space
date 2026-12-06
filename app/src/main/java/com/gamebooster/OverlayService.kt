@@ -54,6 +54,17 @@ class OverlayService : Service() {
     @Volatile private var rxKb = 0L
     @Volatile private var txKb = 0L
     private var netTick = 0
+    @Volatile private var batLevel = 0
+    @Volatile private var batTemp = 0.0
+    @Volatile private var batMv = 0
+    private var batReg = false
+    private var minFps = Int.MAX_VALUE
+    private var sessionStart = SystemClock.elapsedRealtime()
+    private var startMs = SystemClock.elapsedRealtime()
+    private val ws = Regex("\\s+")
+    private val digits = Regex("\\d+")
+    private val bm by lazy { getSystemService(BatteryManager::class.java) }
+    private val batRx = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { readBat(i) } }
     private var lastRx = -1L
     private var lastTx = 0L
     private var lastT = 0L
@@ -79,7 +90,7 @@ class OverlayService : Service() {
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
         if (i?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
-        pkg = i?.getStringExtra("pkg")
+        flushTime(); pkg = i?.getStringExtra("pkg"); sessionStart = SystemClock.elapsedRealtime()
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("gb", "Game Booster", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "gb").setContentTitle("Game Turbo ativo")
@@ -117,6 +128,7 @@ class OverlayService : Service() {
         if (tv != null || bubble != null) return
         wm = getSystemService(WindowManager::class.java); pf = Prefs(this); pm = getSystemService(PowerManager::class.java)
         baseColor = Prefs.COLORS[pf.int("color", 0)]
+        registerReceiver(batRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { readBat(it) }; batReg = true
         if (pf.on("opt_monitor")) showMonitor()
         if (pf.on("opt_bubble", false)) showBubble()
         if (pf.on("opt_sides")) { sideL = showSide(true); sideR = showSide(false) }
@@ -125,7 +137,7 @@ class OverlayService : Service() {
             val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
             wl = applicationContext.getSystemService(WifiManager::class.java).createWifiLock(mode, "gb").also { it.acquire() }
         } catch (_: Exception) {}
-        job = bg.scheduleWithFixedDelay({ work() }, 0, 1, TimeUnit.SECONDS)
+        job = bg.scheduleWithFixedDelay({ work() }, 0, pf.int("mrate", 1000).toLong(), TimeUnit.MILLISECONDS)
     }
 
     private fun showMonitor() {
@@ -191,7 +203,7 @@ class OverlayService : Service() {
         return when (key) {
             "qa_ping" -> chip("Ping", false) { Thread { toast("Ping: " + Booster.ping(Prefs.HOSTS[pf.int("pinghost", 0)], 3)) }.start() }
             "qa_cache" -> chip("Cache", false) { Thread { toast(Booster.clearCaches()) }.start() }
-            "qa_ram" -> chip("RAM", false) { Thread { toast(Booster.kill(this, pkg)) }.start() }
+            "qa_ram" -> chip("RAM", false) { Thread { toast(Booster.kill(this, pkg, true)) }.start() }
             "qa_shot" -> chip("Captura", false) { shell(false) }
             "qa_rec" -> chip("Gravar", false) { shell(true) }
             "qa_res" -> chip("Res ${resSteps[resIdx]}%", resIdx != 0) {
@@ -200,6 +212,8 @@ class OverlayService : Service() {
             "qa_bri" -> chip("Brilho ${briSteps[briIdx]}%", false) {
                 briIdx = (briIdx + 1) % briSteps.size; val v = briSteps[briIdx]
                 Thread { toast(Booster.setBrightness(pf, v)); h.post { refresh() } }.start() }
+            "qa_clock" -> chip(if (Booster.clocksActive(pf)) "Clock MÁX ✓" else "Clock máx", Booster.clocksActive(pf)) {
+                Thread { toast(Booster.toggleClocks(this, pf)); h.post { refresh() } }.start() }
             "qa_dnd" -> chip("Não perturbe", false) { Thread { toast(Booster.toggleDnd(this)) }.start() }
             else -> null
         }
@@ -222,7 +236,7 @@ class OverlayService : Service() {
         pn.addView(title("MODOS DE OTIMIZAÇÃO"))
         pn.addView(rowOf(*Booster.MODES.indices.map { modeChip(it, act) }.toTypedArray()))
         val chips = ArrayList<View>()
-        listOf("qa_ping", "qa_cache", "qa_ram", "qa_shot", "qa_rec", "qa_res", "qa_bri", "qa_dnd").forEach { action(it)?.let { c -> chips += c } }
+        listOf("qa_ping", "qa_cache", "qa_ram", "qa_shot", "qa_rec", "qa_res", "qa_bri", "qa_clock", "qa_dnd").forEach { action(it)?.let { c -> chips += c } }
         chips += chip("Fechar", false) { stopSelf() }
         chips.chunked(3).forEach { r -> pn.addView(rowOf(*r.toTypedArray())) }
     }
@@ -270,7 +284,7 @@ class OverlayService : Service() {
         if (s.left) {
             col.addView(title("DESEMPENHO"))
             Booster.MODES.indices.forEach { full(modeChip(it, act)) }
-            listOf("qa_res", "qa_bri").forEach { k -> action(k)?.let { full(it) } }
+            listOf("qa_res", "qa_bri", "qa_clock").forEach { k -> action(k)?.let { full(it) } }
         } else {
             col.addView(title("FERRAMENTAS"))
             listOf("qa_ram", "qa_cache", "qa_ping", "qa_shot", "qa_rec", "qa_dnd").mapNotNull { action(it) }.chunked(2).forEach { r -> full(rowOf(*r.toTypedArray())) }
@@ -319,18 +333,18 @@ class OverlayService : Service() {
             (if (l != null) "; dumpsys SurfaceFlinger --latency '$l'" else "")
         val lines = Sh.exec(cmd).lines()
         if (cpu) {
-            val c = lines.getOrNull(0)?.takeIf { it.startsWith("cpu") }?.trim()?.split(Regex("\\s+"))?.drop(1)?.mapNotNull { it.toLongOrNull() }
+            val c = lines.getOrNull(0)?.takeIf { it.startsWith("cpu") }?.trim()?.split(ws)?.drop(1)?.mapNotNull { it.toLongOrNull() }
             if (c != null && c.size >= 5) {
                 val total = c.take(8).sum(); val idle = c[3] + c[4]
                 if (pTotal > 0 && total > pTotal) cpuPct = (100 * ((total - pTotal) - (idle - pIdle)) / (total - pTotal)).toInt().coerceIn(0, 100)
                 pTotal = total; pIdle = idle
             }
         } else cpuPct = -1
-        gpuPct = if (gpu) Regex("\\d+").find(lines.getOrNull(1)?.removePrefix("GPU:") ?: "")?.value?.toIntOrNull()?.takeIf { it in 0..100 } ?: -1 else -1
+        gpuPct = if (gpu) digits.find(lines.getOrNull(1)?.removePrefix("GPU:") ?: "")?.value?.toIntOrNull()?.takeIf { it in 0..100 } ?: -1 else -1
         if (l == null) { realFps = -1; return }
-        val ts = lines.drop(3).mapNotNull { it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() }.filter { it > 0 && it != Long.MAX_VALUE }
+        val ts = lines.drop(3).mapNotNull { it.trim().split(ws).getOrNull(1)?.toLongOrNull() }.filter { it > 0 && it != Long.MAX_VALUE }
         if (ts.isEmpty()) { layer = null; realFps = -1; return }
-        val newest = ts.max(); realFps = ts.count { it > newest - 1_000_000_000L }
+        val newest = ts.max(); realFps = ts.count { it > newest - 1_000_000_000L }; if (realFps in 1 until minFps) minFps = realFps
     }
 
     /** Velocidade da rede e ping (só o que está ligado no monitor). */
@@ -340,7 +354,7 @@ class OverlayService : Service() {
             if (lastRx >= 0 && t > lastT) { rxKb = (rx - lastRx) * 1000 / (t - lastT) / 1024; txKb = (tx - lastTx) * 1000 / (t - lastT) / 1024 }
             lastRx = rx; lastTx = tx; lastT = t
         }
-        if (pf.on("m_ping") && netTick++ % 3 == 0) pingMs = Booster.pingOnce(Prefs.HOSTS[pf.int("pinghost", 0)])
+        if (pf.on("m_ping") && (pf.int("mrate", 1000) >= 2000 || netTick++ % 3 == 0)) pingMs = Booster.pingOnce(Prefs.HOSTS[pf.int("pinghost", 0)])
     }
 
     private fun rate(k: Long) = if (k >= 1024) "%.1f MB/s".format(k / 1024.0) else "$k KB/s"
@@ -351,12 +365,14 @@ class OverlayService : Service() {
         val cands = ls.sortedBy { if (it.startsWith("SurfaceView")) 0 else 1 }.flatMap { listOf(it, it.replace(" (BLAST)", "")) }.distinct().take(4)
         for (c in cands) {
             val o = Sh.exec("dumpsys SurfaceFlinger --latency '$c'").lines().drop(1)
-            if (o.any { (it.trim().split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L).let { v -> v > 0 && v != Long.MAX_VALUE } }) { layer = c; return }
+            if (o.any { (it.trim().split(ws).getOrNull(1)?.toLongOrNull() ?: 0L).let { v -> v > 0 && v != Long.MAX_VALUE } }) { layer = c; return }
         }
     }
 
     private fun extras() {
         val now = SystemClock.elapsedRealtime()
+        // Segurança: se esquentar demais com o clock forçado, o clock volta ao normal.
+        if (Booster.clocksActive(pf) && batTemp >= pf.int("tempmax", 42) + 4) { toast("Muito quente: clock restaurado ao padrão"); Booster.toggleClocks(this, pf) }
         if (pf.on("opt_autoclean", false) && now - lastClean >= 300_000) { lastClean = now; Booster.kill(this, pkg) }
         if (pf.on("opt_thermal", false) && hot && pf.int("active", 0) == 1) {
             if (hotSince == 0L) hotSince = now
@@ -365,22 +381,43 @@ class OverlayService : Service() {
     }
 
     private fun build(): String {
-        val screenFps = frames.getAndSet(0)
+        val screenFps = frames.getAndSet(0) * 1000 / pf.int("mrate", 1000)
         val l = ArrayList<String>(7)
         l += "▸ ${Booster.MODES[pf.int("active", pf.int("mode", 0))]}"
-        if (pf.on("m_fps")) l += if (realFps >= 0) "FPS  $realFps" else "FPS* $screenFps (tela)"
+        if (pf.on("m_time", false)) l += "TEMPO ${fmtTime(SystemClock.elapsedRealtime() - sessionStart)}"
+        if (pf.on("m_fps")) l += if (realFps >= 0) "FPS  $realFps · mín ${if (minFps == Int.MAX_VALUE) realFps else minFps}" else "FPS* $screenFps (tela)"
         if (pf.on("m_cpu")) l += "CPU  ${cpuMhz()} MHz"
         if (pf.on("m_cpuload") && cpuPct >= 0) l += "CPU  $cpuPct%"
         if (pf.on("m_gpu") && gpuPct >= 0) l += "GPU  $gpuPct%"
         if (pf.on("m_ping")) l += "PING ${if (pingMs >= 0) "$pingMs ms" else "--"}"
         if (pf.on("m_net")) l += "NET  ↓${rate(rxKb)} ↑${rate(txKb)}"
         if (pf.on("m_ram")) l += "RAM  ${Booster.freeMb(this)} MB livres"
-        val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val tc = (b?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0
+        val tc = batTemp
         hot = pf.on("opt_temp") && tc >= pf.int("tempmax", 42)
         if (pf.on("m_temp")) l += "TEMP $tc°C${if (hot) " ⚠" else ""}"
-        if (pf.on("m_bat")) l += "BAT  ${b?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)}%"
-        return l.joinToString("\n")
+        if (pf.on("m_bat")) l += "BAT  $batLevel%"
+        if (pf.on("m_power", false)) {
+            val ma = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) / 1000
+            l += "POT  ${"%.1f".format(Math.abs(ma) * batMv / 1_000_000.0)} W ($ma mA)"
+        }
+        return if (pf.on("mhoriz", false)) l.joinToString("  ·  ") else l.joinToString("\n")
+    }
+
+    private fun readBat(i: Intent) {
+        batLevel = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
+        batTemp = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
+        batMv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+    }
+
+    private fun fmtTime(ms: Long): String {
+        val s = ms / 1000
+        return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
+    }
+
+    /** Soma o tempo jogado (em minutos) ao jogo atual. */
+    private fun flushTime() {
+        val now = SystemClock.elapsedRealtime(); val m = ((now - startMs) / 60000).toInt()
+        if (m > 0) { pkg?.let { Prefs(applicationContext).add("time_$it", m) }; startMs += m * 60000L }
     }
 
     private fun cpuMhz(): Long = try {
@@ -415,11 +452,12 @@ class OverlayService : Service() {
         sideL?.let { wm.removeView(it.root) }; sideL = null; sideR?.let { wm.removeView(it.root) }; sideR = null
         bubble?.let { wm.removeView(it) }; bubble = null; panel = null; logo = null; offX = 0; offY = 0
         try { wl?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}; wl = null
-        layer = null; last = ""; realFps = -1
+        if (batReg) { try { unregisterReceiver(batRx) } catch (_: Exception) {}; batReg = false }
+        layer = null; last = ""; realFps = -1; minFps = Int.MAX_VALUE
     }
 
     override fun onDestroy() {
-        teardown(); bg.shutdownNow(); h.removeCallbacksAndMessages(null)
+        flushTime(); teardown(); bg.shutdownNow(); h.removeCallbacksAndMessages(null)
         val c = applicationContext; Thread { Booster.restore(c) }.start(); super.onDestroy()
     }
 }

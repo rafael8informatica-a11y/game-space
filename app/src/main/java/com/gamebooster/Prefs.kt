@@ -7,6 +7,13 @@ class Prefs(ctx: Context) {
     var games: Set<String>
         get() = p.getStringSet("games", emptySet()) ?: emptySet()
         set(v) = p.edit().putStringSet("games", v).apply()
+    var protectedApps: Set<String>
+        get() = p.getStringSet("protected", emptySet()) ?: emptySet()
+        set(v) = p.edit().putStringSet("protected", v).apply()
+    var clockSaved: Set<String>
+        get() = p.getStringSet("clocksaved", emptySet()) ?: emptySet()
+        set(v) = p.edit().putStringSet("clocksaved", v).apply()
+    fun add(k: String, v: Int) = p.edit().putInt(k, p.getInt(k, 0) + v).apply()
     fun on(k: String, d: Boolean = true) = p.getBoolean(k, d)
     fun set(k: String, v: Boolean) = p.edit().putBoolean(k, v).apply()
     fun int(k: String, d: Int) = p.getInt(k, d)
