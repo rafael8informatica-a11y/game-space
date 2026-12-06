@@ -306,9 +306,10 @@ for f in /proc/gpufreq/gpufreq_opp_freq /proc/ppm/policy/hard_userlimit_min_cpu_
     }
 
     /** Chamar fora da thread principal. Todos os comandos de sistema vão em uma única chamada de shell. */
-    fun apply(c: Context, pkg: String?, mode: Int, p: Prefs): String {
+    fun apply(c: Context, pkg: String?, mode: Int, p: Prefs, onStep: ((String) -> Unit)? = null): String {
         p.set("active", mode)
         val log = arrayListOf("Modo: ${MODES[mode]}")
+        onStep?.invoke("Limpando memória…")
         if (mode != 2 && p.on("opt_ram")) log += kill(c, pkg)
         val nm = c.getSystemService(NotificationManager::class.java)
         if (mode != 2 && p.on("opt_dnd") && nm.isNotificationPolicyAccessGranted) {
@@ -323,6 +324,7 @@ for f in /proc/gpufreq/gpufreq_opp_freq /proc/ppm/policy/hard_userlimit_min_cpu_
         }
         if (!Sh.ready()) return (log + "Shizuku inativo: só otimizações básicas").joinToString("\n")
 
+        onStep?.invoke("Aplicando perfil do sistema…")
         if (snap == null) snap = readSnap(p)
         val cmd = ArrayList<String>()
         if (pkg != null) cmd += "cmd game set --mode ${GAME_MODE[mode]} $pkg"
@@ -366,6 +368,7 @@ for f in /proc/gpufreq/gpufreq_opp_freq /proc/ppm/policy/hard_userlimit_min_cpu_
             } else log += "Resolução: não foi possível ler a tela física"
         }
         Sh.exec(cmd.joinToString("; "))
+        onStep?.invoke("Ajustando desempenho…")
         if (mode == 1) { // clock máximo só no modo Desempenho máximo; nos outros modos o clock volta ao normal
             val clk = forceClocks(c, p, p.on("opt_cpu_max", false), p.on("opt_gpu_max", false), p.on("opt_ram_max", false))
             if (clk.isNotEmpty()) log += clk

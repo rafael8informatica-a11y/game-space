@@ -22,6 +22,10 @@ class LogoView(c: Context, private val animated: Boolean = true, private val dis
         duration = 3500; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
         addUpdateListener { ang = it.animatedValue as Float; invalidate() } }
 
+    /** Duração de uma volta do LED em ms (menor = mais rápido). */
+    var spinMs: Long = 3500
+        set(v) { field = v; anim.duration = v }
+
     override fun onAttachedToWindow() { super.onAttachedToWindow(); if (animated && windowVisibility == VISIBLE) anim.start() }
     // Só anima enquanto está visível: com o app em segundo plano (jogando) não gasta CPU.
     override fun onWindowVisibilityChanged(v: Int) {

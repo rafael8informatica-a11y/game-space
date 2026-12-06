@@ -1,5 +1,11 @@
 package com.gamebooster
 import android.app.AlertDialog
+import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.SystemClock
+import android.text.Editable
+import android.text.TextWatcher
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
@@ -33,6 +39,7 @@ class MainActivity : android.app.Activity() {
     private lateinit var p: Prefs
     private lateinit var root: LinearLayout
     private var tab = 0
+    private var animateNext = true
     private val iconCache = HashMap<String, android.graphics.drawable.Drawable>()
     private val labelCache = HashMap<String, String>()
     private val RED = Color.parseColor("#E4002B")
@@ -47,6 +54,7 @@ class MainActivity : android.app.Activity() {
         window.statusBarColor = Color.parseColor("#111116"); window.navigationBarColor = BG
         root = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(BG) }
         setContentView(root)
+        if (p.on("opt_autoupd", false)) checkUpdate(true)
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
     }
     private var physDone = false
@@ -90,10 +98,25 @@ class MainActivity : android.app.Activity() {
         return l
     }
 
+    /** Cartão recolhível: toque no título para abrir ou fechar (o estado fica salvo). */
     private fun group(title: String, opts: List<Opt>, extra: (LinearLayout) -> Unit = {}): LinearLayout {
-        val c = card(title)
-        opts.forEachIndexed { i, o -> if (i > 0) c.addView(divider()); c.addView(row(o)) }
-        extra(c); return c
+        val c = card(null)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, 0) }
+        opts.forEachIndexed { i, o -> if (i > 0) body.addView(divider()); body.addView(row(o)) }
+        extra(body)
+        val key = "open_$title"
+        var open = p.on(key, title.contains("Desempenho") || title.contains("Janelas") || title.contains("Métricas"))
+        val arrow = txt(if (open) "▾" else "▸", 16f, DIM)
+        val head = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(View(this@MainActivity).apply { setBackgroundColor(RED) }, LinearLayout.LayoutParams(dp(3), dp(16)).apply { rightMargin = dp(8) })
+            addView(txt(title, 15f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(arrow)
+            setOnClickListener { open = !open; p.set(key, open); body.visibility = if (open) View.VISIBLE else View.GONE; arrow.text = if (open) "▾" else "▸" }
+        }
+        body.visibility = if (open) View.VISIBLE else View.GONE
+        c.addView(head); c.addView(body)
+        return c
     }
 
     private fun bar(into: LinearLayout, title: String, key: String, max: Int, def: Int, min: Int = 0, unit: String = "") {
@@ -142,8 +165,8 @@ class MainActivity : android.app.Activity() {
         root.removeAllViews()
         val rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#111116")); setPadding(dp(8), dp(24), dp(8), dp(12)) }
         rail.addView(LogoView(this, true, true).apply { setOnClickListener { modesDialog() } }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("🧹", "Limpeza", 2), Triple("🌐", "Rede", 3), Triple("📊", "Monitor", 4)).forEach { (ic, n, i) ->
-            rail.put(navItem(i, ic, n) { tab = i; render() }, 10) }
+        listOf(Triple("🎮", "Jogos", 0), Triple("⚡", "Turbo", 1), Triple("🧰", "Sistema", 2), Triple("📊", "Monitor", 3), Triple("⚙", "Mais", 4)).forEach { (ic, n, i) ->
+            rail.put(navItem(i, ic, n) { tab = i; animateNext = true; render() }, 10) }
         rail.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
         rail.put(navItem(-1, "↺", "Restaurar") {
             Thread { Booster.restore(applicationContext, true) }.start()
@@ -154,7 +177,8 @@ class MainActivity : android.app.Activity() {
         content.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(4))
             addView(txt("GAME SPACE", 24f, RED, true)); addView(txt("${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE}  ·  Modo ${Booster.MODES[p.int("mode", 0)]}", 12f, DIM)) })
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(20)) }
-        when (tab) { 0 -> home(body); 1 -> turbo(body); 2 -> cleaner(body); 3 -> network(body); else -> monitor(body) }
+        when (tab) { 0 -> home(body); 1 -> turbo(body); 2 -> tools(body); 3 -> monitor(body); else -> more(body) }
+        if (animateNext) { animateIn(body); animateNext = false }
         content.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(content, LinearLayout.LayoutParams(0, -1, 1f))
     }
@@ -322,7 +346,7 @@ class MainActivity : android.app.Activity() {
 
     private fun turboButton(): View {
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL; l.gravity = Gravity.CENTER_HORIZONTAL
-        l.addView(LogoView(this, true, true).apply { setOnClickListener { bgRun("Otimizando…") { Booster.quick(this@MainActivity, p) } } }, LinearLayout.LayoutParams(dp(110), dp(110)))
+        l.addView(LogoView(this, true, true).apply { setOnClickListener { quickOptimize() } }, LinearLayout.LayoutParams(dp(110), dp(110)))
         l.addView(txt("TOQUE PARA OTIMIZAR", 12f, Color.WHITE, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
         l.addView(txt("Limpa RAM e cache sem alterar o sistema", 11f, DIM))
         return l
@@ -337,7 +361,7 @@ class MainActivity : android.app.Activity() {
         val (fr, tr) = Booster.ramInfo(this); val (fs, ts) = Booster.storageInfo()
         val quick = card("Otimização rápida")
         quick.put(txt("Limpa a RAM e o cache do sistema (cache exige Shizuku).", 12f, DIM), 4)
-        quick.put(btn("Otimizar agora") { bgRun("Otimizando…") { Booster.quick(this, p) } }, 10)
+        quick.put(btn("Otimizar agora") { quickOptimize() }, 10)
         val ram = card("Memória")
         ram.put(txt("Encerra só os apps que mais gastam memória (Shizuku) e respeita os protegidos. Sem Shizuku, encerra os apps em segundo plano.", 12f, DIM), 4)
         ram.addView(meter("RAM em uso", "${tr - fr} / $tr MB", (100 * (tr - fr) / tr).toInt()))
@@ -464,6 +488,111 @@ class MainActivity : android.app.Activity() {
             .setPositiveButton("OK") { _, _ -> p.protectedApps = apps.filterIndexed { i, _ -> sel[i] }.toSet(); render() }.show()
     }
 
+    // ---------- animações ----------
+    /** Entrada em cascata dos cartões ao abrir uma aba. */
+    private fun animateIn(b: LinearLayout) {
+        if (!p.on("opt_ui_anim", true)) return
+        for (i in 0 until minOf(b.childCount, 12)) {
+            val v = b.getChildAt(i); v.alpha = 0f; v.translationY = dp(14).toFloat()
+            v.animate().alpha(1f).translationY(0f).setStartDelay(i * 45L).setDuration(260).start()
+        }
+    }
+
+    /** Tela cheia animada (logo girando + etapas) enquanto otimiza; ao terminar, some e chama [done]. */
+    private fun boostDialog(title: String, pkg: String?, work: ((String) -> Unit) -> String, done: (String) -> Unit) {
+        if (!p.on("opt_ui_anim", true)) { Thread { val r = work { }; runOnUiThread { done(r) } }.start(); return }
+        val d = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(BG); setPadding(dp(32), dp(32), dp(32), dp(32)) }
+        col.addView(LogoView(this, true, true).apply { spinMs = 900 }, LinearLayout.LayoutParams(dp(150), dp(150)))
+        if (pkg != null) col.addView(ImageView(this).apply { setImageDrawable(icon(pkg)) }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(20) })
+        col.addView(txt(title, 20f, Color.WHITE, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
+        val st = txt("Preparando…", 13f, DIM).apply { gravity = Gravity.CENTER }
+        col.addView(st, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true; indeterminateTintList = ColorStateList.valueOf(RED) }
+        col.addView(bar, LinearLayout.LayoutParams(dp(220), dp(4)).apply { topMargin = dp(20) })
+        d.setContentView(col); d.setCancelable(false); d.show()
+        col.alpha = 0f; col.scaleX = 0.92f; col.scaleY = 0.92f
+        col.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(300).start()
+        Thread {
+            val t0 = SystemClock.elapsedRealtime()
+            val r = work { s -> runOnUiThread { st.text = s } }
+            val left = 1300 - (SystemClock.elapsedRealtime() - t0); if (left > 0) Thread.sleep(left)
+            runOnUiThread {
+                runOnUiThread { st.text = "Pronto" }
+                col.animate().alpha(0f).setDuration(220).withEndAction { try { d.dismiss() } catch (_: Exception) {}; done(r) }.start()
+            }
+        }.start()
+    }
+
+    private fun quickOptimize() = boostDialog("Otimizando", null, { upd -> upd("Limpando memória e cache…"); Booster.quick(this, p) }) { msg ->
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); render()
+    }
+
+    // ---------- sistema (limpeza + rede) e mais ----------
+    private fun tools(b: LinearLayout) {
+        b.put(txt("LIMPEZA", 12f, DIM, true), 4)
+        cleaner(b)
+        b.put(txt("REDE", 12f, DIM, true), 20)
+        network(b)
+    }
+
+    private fun more(b: LinearLayout) {
+        val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
+        val upd = card("🔄  Atualização")
+        upd.put(txt("Versão instalada: $ver (build ${Updater.currentCode(this)})", 13f, Color.WHITE), 6)
+        upd.put(txt("Informe o repositório do GitHub (usuario/repositorio). O app procura a última Release e instala por cima, sem desinstalar.", 12f, DIM), 6)
+        val et = EditText(this).apply {
+            setText(p.str("repo")); hint = "usuario/repositorio"; setHintTextColor(DIM); setTextColor(Color.WHITE); textSize = 14f
+            isSingleLine = true; background = shape(BG, 12); setPadding(dp(14), dp(12), dp(14), dp(12))
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) { p.setStr("repo", s.toString().trim()) }
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            })
+        }
+        upd.put(et, 10)
+        upd.put(btn("Verificar atualização") { checkUpdate(false) }, 10)
+        upd.addView(row(Opt("opt_autoupd", "Verificar ao abrir o app", "Avisa quando houver versão nova", false)))
+
+        val bkp = card("💾  Backup das configurações")
+        bkp.put(txt("Copie suas configurações antes de reinstalar e cole depois para não perder nada.", 12f, DIM), 6)
+        bkp.put(btn("Copiar configurações") {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("gamebooster", p.exportJson()))
+            Toast.makeText(this, "Configurações copiadas", Toast.LENGTH_SHORT).show() }, 10)
+        bkp.put(btn("Colar configurações", false) {
+            val t = getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+            if (p.importJson(t)) { Toast.makeText(this, "Configurações restauradas", Toast.LENGTH_SHORT).show(); render() }
+            else Toast.makeText(this, "A área de transferência não tem configurações válidas", Toast.LENGTH_LONG).show() }, 8)
+
+        val ui = card("🎨  Interface")
+        ui.addView(row(Opt("opt_ui_anim", "Animações", "Ao abrir abas, otimizar e entrar no jogo", true)))
+        val rst = card("↺  Restaurar")
+        rst.put(txt("Desfaz resolução, brilho, clock e outros ajustes aplicados no sistema.", 12f, DIM), 6)
+        rst.put(btn("Restaurar ajustes do sistema", false) {
+            Thread { Booster.restore(applicationContext, true) }.start()
+            Toast.makeText(this, "Ajustes do sistema restaurados", Toast.LENGTH_SHORT).show() }, 10)
+        place(b, listOf(upd, bkp, ui, rst))
+    }
+
+    private fun checkUpdate(silent: Boolean) {
+        val repo = p.str("repo").trim()
+        if (!Regex("^[\\w.-]+/[\\w.-]+$").matches(repo)) {
+            if (!silent) Toast.makeText(this, "Informe o repositório no formato usuario/repositorio", Toast.LENGTH_LONG).show(); return
+        }
+        if (!silent) Toast.makeText(this, "Verificando…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val info = Updater.check(repo)
+            runOnUiThread {
+                if (info == null) { if (!silent) Toast.makeText(this, "Não encontrei uma Release com APK nesse repositório", Toast.LENGTH_LONG).show() }
+                else if (info.code > Updater.currentCode(this)) {
+                    AlertDialog.Builder(this).setTitle("Nova versão disponível").setMessage("${info.tag}\n\n${info.notes.take(300)}")
+                        .setPositiveButton("Atualizar") { _, _ -> Updater.download(this, info.url) { m -> Toast.makeText(this, m, Toast.LENGTH_LONG).show() } }
+                        .setNegativeButton("Depois", null).show()
+                } else if (!silent) Toast.makeText(this, "Você já está na versão mais recente", Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
     // ---------- ações ----------
     private fun startMonitor(pkg: String? = null) {
         if (!Settings.canDrawOverlays(this)) { Toast.makeText(this, "Permita o overlay primeiro", Toast.LENGTH_SHORT).show(); return }
@@ -471,15 +600,11 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun launch(pkg: String) {
-        Toast.makeText(this, "Otimizando…", Toast.LENGTH_SHORT).show()
-        Thread {
-            val msg = Booster.apply(this, pkg, effMode(pkg), p)
-            runOnUiThread {
-                startMonitor(pkg)
-                packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            }
-        }.start()
+        boostDialog(label(pkg), pkg, { upd -> Booster.apply(this, pkg, effMode(pkg), p) { upd(it) } }) { msg ->
+            startMonitor(pkg)
+            packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun gameMenu(pkg: String) {
