@@ -45,6 +45,11 @@ object Booster {
     fun refreshPhys(p: Prefs): Boolean { val o = Sh.exec("wm size; wm density"); savePhys(p, o); return o.contains("Physical size") }
 
     // ---------- RAM ----------
+    /** Maior taxa de atualização que a tela do aparelho suporta (60, 90, 120...). */
+    fun maxHz(c: Context): Int = try {
+        c.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(0).supportedModes.maxOf { Math.round(it.refreshRate) }
+    } catch (e: Exception) { 60 }
+
     fun freeMb(c: Context): Long {
         val mi = ActivityManager.MemoryInfo()
         c.getSystemService(ActivityManager::class.java).getMemoryInfo(mi)
@@ -324,7 +329,7 @@ for f in /proc/gpufreq/gpufreq_opp_freq /proc/ppm/policy/hard_userlimit_min_cpu_
         cmd += "settings put global low_power ${if (mode == 2) 1 else 0}"
         cmd += "cmd power set-fixed-performance-mode-enabled ${mode == 1}"
         cmd += when (mode) {
-            1 -> "settings put system min_refresh_rate 90; settings put system peak_refresh_rate 90"
+            1 -> maxHz(c).let { "settings put system min_refresh_rate $it; settings put system peak_refresh_rate $it" }
             2 -> "settings delete system min_refresh_rate; settings put system peak_refresh_rate 60"
             else -> "settings delete system min_refresh_rate; settings delete system peak_refresh_rate"
         }

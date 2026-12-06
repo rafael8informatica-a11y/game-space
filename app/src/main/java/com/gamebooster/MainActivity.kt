@@ -33,6 +33,8 @@ class MainActivity : android.app.Activity() {
     private lateinit var p: Prefs
     private lateinit var root: LinearLayout
     private var tab = 0
+    private val iconCache = HashMap<String, android.graphics.drawable.Drawable>()
+    private val labelCache = HashMap<String, String>()
     private val RED = Color.parseColor("#E4002B")
     private val BG = Color.parseColor("#0A0A0D")
     private val CARD = Color.parseColor("#16161C")
@@ -57,19 +59,26 @@ class MainActivity : android.app.Activity() {
     // ---------- helpers ----------
     private fun land() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun shape(c: Int, r: Int = 16, stroke: Int = 0) = GradientDrawable().apply {
-        setColor(c); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(dp(2), stroke) }
+    private fun shape(c: Int, r: Int = 16, stroke: Int = 0, sw: Int = 2) = GradientDrawable().apply {
+        setColor(c); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(dp(sw), stroke) }
     private fun txt(s: String, sz: Float = 14f, c: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = sz; setTextColor(c); if (bold) typeface = Typeface.DEFAULT_BOLD }
     private fun LinearLayout.put(v: View, top: Int = 12) = addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) })
     private fun card(title: String? = null) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = shape(CARD); setPadding(dp(16), dp(14), dp(16), dp(14))
-        if (title != null) addView(txt(title, 15f, Color.WHITE, true)) }
+        orientation = LinearLayout.VERTICAL; background = shape(CARD, 18, Color.parseColor("#26262E"), 1); setPadding(dp(18), dp(16), dp(18), dp(16))
+        if (title != null) addView(LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(View(this@MainActivity).apply { setBackgroundColor(RED) }, LinearLayout.LayoutParams(dp(3), dp(16)).apply { rightMargin = dp(8) })
+            addView(txt(title, 15f, Color.WHITE, true)) }) }
     private fun btn(label: String, filled: Boolean = true, f: () -> Unit) = txt(label, 14f, Color.WHITE, true).apply {
-        gravity = Gravity.CENTER; setPadding(0, dp(13), 0, dp(13))
-        background = shape(if (filled) RED else Color.parseColor("#2A2A33"), 12); setOnClickListener { f() } }
+        gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14))
+        background = shape(if (filled) RED else Color.parseColor("#2A2A33"), 14); setOnClickListener { f() } }
     private fun divider() = View(this).apply { setBackgroundColor(Color.parseColor("#22222A")); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) }
-    private fun label(pkg: String) = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { pkg }
+    private fun label(pkg: String): String = labelCache.getOrPut(pkg) {
+        try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { pkg } }
+    private fun icon(pkg: String): android.graphics.drawable.Drawable? = try {
+        iconCache.getOrPut(pkg) { packageManager.getApplicationIcon(pkg) }.constantState?.newDrawable()?.mutate()
+    } catch (e: Exception) { null }
     private fun effMode(pkg: String) = p.int("mode_$pkg", -1).let { if (it < 0) p.int("mode", 0) else it }
 
     private fun row(o: Opt): View {
@@ -143,7 +152,7 @@ class MainActivity : android.app.Activity() {
 
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(4))
-            addView(txt("GAME SPACE", 24f, RED, true)); addView(txt("Game Turbo  ·  ${Booster.MODES[p.int("mode", 0)]}", 12f, DIM)) })
+            addView(txt("GAME SPACE", 24f, RED, true)); addView(txt("${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE}  ·  Modo ${Booster.MODES[p.int("mode", 0)]}", 12f, DIM)) })
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(20)) }
         when (tab) { 0 -> home(body); 1 -> turbo(body); 2 -> cleaner(body); 3 -> network(body); else -> monitor(body) }
         content.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -187,7 +196,7 @@ class MainActivity : android.app.Activity() {
 
     private fun gameCard(pkg: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; background = shape(CARD, 18); setPadding(dp(12), dp(18), dp(12), dp(14))
-        addView(ImageView(this@MainActivity).apply { try { setImageDrawable(packageManager.getApplicationIcon(pkg)) } catch (e: Exception) {} }, LinearLayout.LayoutParams(dp(72), dp(72)))
+        addView(ImageView(this@MainActivity).apply { setImageDrawable(icon(pkg)) }, LinearLayout.LayoutParams(dp(72), dp(72)))
         addView(txt(label(pkg), 13f, Color.WHITE, true).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val o = p.int("mode_$pkg", -1)
         addView(txt(if (o >= 0) "● ${Booster.MODES[o]}" else Booster.MODES[effMode(pkg)], 11f, if (o >= 0) RED else DIM).apply { gravity = Gravity.CENTER; maxLines = 1 })
@@ -207,7 +216,7 @@ class MainActivity : android.app.Activity() {
     private fun turbo(b: LinearLayout) {
         place(b, listOf(
             presetsCard(),
-            group("Desempenho", listOf(
+            group("⚡  Desempenho", listOf(
                 Opt("opt_ram", "Liberar RAM", "Encerra apps em segundo plano", true),
                 Opt("opt_kill", "Encerramento profundo", "Mata processos em cache (am kill-all)", true, true),
                 Opt("opt_cache", "Limpar cache do sistema", "Libera armazenamento ao iniciar", false, true),
@@ -215,21 +224,21 @@ class MainActivity : android.app.Activity() {
                 Opt("opt_autoclean", "Limpar RAM a cada 5 min", "Só limpa se a RAM livre estiver baixa", false),
                 Opt("opt_vol", "Volume de mídia no jogo", "Define ao iniciar e restaura depois", false))) {
                 bar(it, "Limpar RAM só se livre abaixo de", "ramthr", 60, 30, 10, "%"); bar(it, "Volume no jogo", "vol", 100, 70, 0, "%") },
-            group("Clock máximo (CPU · GPU · RAM)", listOf(
+            group("🚀  Clock máximo (CPU · GPU · RAM)", listOf(
                 Opt("opt_cpu_max", "Forçar clock máximo da CPU", "Fixa a frequência no máximo (modo Desempenho máximo)", false, true),
                 Opt("opt_gpu_max", "Forçar clock máximo da GPU", "Mais FPS em jogos pesados, com mais calor", false, true),
                 Opt("opt_ram_max", "Forçar clock máximo da memória", "Barramento da RAM na frequência máxima", false, true),
                 Opt("opt_thermaloff", "Ignorar limites térmicos do sistema", "Evita reduzir o desempenho por temperatura (o kernel continua protegendo)", false, true))) {
                 it.put(txt(clockStatus(), 12f, if (Booster.isRoot(p)) Color.parseColor("#20E070") else DIM), 10)
                 it.put(btn("Diagnóstico de clock (o que o aparelho permite)", false) { clockDiag() }, 8) },
-            group("Rede e notificações", listOf(
+            group("🌐  Rede e notificações", listOf(
                 Opt("opt_dnd", "Bloquear notificações", "Não perturbe durante o jogo", true),
                 Opt("opt_wifi", "Wi-Fi de baixa latência", "Reduz o ping em jogos online", true),
                 Opt("opt_data", "Bloquear dados em segundo plano", "Economia de dados durante o jogo", false, true),
                 Opt("opt_scan", "Parar varreduras Wi-Fi/Bluetooth", "Menos atividade em segundo plano", false, true),
                 Opt("opt_mdata", "Desligar dados móveis", "Joga só no Wi-Fi, sem trocar de rede", false, true),
                 Opt("opt_bt", "Desligar Bluetooth", "Atenção: desconecta fones sem fio", false, true))),
-            group("Tela e sistema", listOf(
+            group("🖥  Tela e sistema", listOf(
                 Opt("opt_brightness", "Travar brilho automático", "Desliga o brilho adaptativo", false, true),
                 Opt("opt_brlimit", "Limitar brilho", "Menos calor e consumo", false, true),
                 Opt("opt_res", "Reduzir resolução", "Menos carga na GPU · pode reiniciar apps abertos", false, true),
@@ -238,7 +247,7 @@ class MainActivity : android.app.Activity() {
                 Opt("opt_blur", "Desativar desfoque de janelas", "Menos carga na GPU (Android 12+)", false, true),
                 Opt("opt_touches", "Mostrar toques na tela", "Opção de desenvolvedor", false, true))) {
                 bar(it, "Brilho no jogo", "bright", 100, 50, 10, "%"); resBar(it); bar(it, "Escala das animações (quando ativo)", "animscale", 150, 0, 0, "%"); hzSeg(it) },
-            group("Temperatura", listOf(Opt("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", true),
+            group("🌡  Temperatura", listOf(Opt("opt_temp", "Alerta de temperatura", "Monitor fica vermelho ao esquentar", true),
                 Opt("opt_thermal", "Proteção térmica", "Volta ao Equilíbrio se esquentar por 30 s no modo máximo", false))) {
                 bar(it, "Limite", "tempmax", 50, 42, 36, "°C") }))
     }
@@ -247,7 +256,7 @@ class MainActivity : android.app.Activity() {
     private fun monitor(b: LinearLayout) {
         val a = card("Aparência")
         bar(a, "Tamanho do texto", "size", 24, 14, 8, "sp"); bar(a, "Opacidade do fundo", "alpha", 100, 60, 0, "%")
-        a.addView(row(Opt("mhoriz", "Monitor em uma linha", "Layout horizontal compacto", false)))
+        a.addView(row(Opt("mhoriz", "Monitor horizontal", "Uma linha compacta (desligado = uma métrica por linha)", true)))
         rateSeg(a)
         a.put(txt("Cor", 13f, DIM), 14)
         a.put(LinearLayout(this).apply {
@@ -259,11 +268,11 @@ class MainActivity : android.app.Activity() {
             put(btn("Parar e restaurar", false) { startService(Intent(this@MainActivity, OverlayService::class.java).setAction("STOP")) }, 8)
             put(btn("Redefinir posição", false) { p.set("x", 20); p.set("y", 100) }, 8) }
         place(b, listOf(
-            group("Janelas flutuantes", listOf(
+            group("🧩  Janelas flutuantes", listOf(
                 Opt("opt_sides", "Menus laterais (estilo Game Space)", "Triângulos nas bordas: esquerda = desempenho, direita = ferramentas", true),
                 Opt("opt_bubble", "Botão circular com a logo", "Painel com modos e atalhos", false),
                 Opt("opt_monitor", "Monitor de desempenho", "FPS, CPU, GPU, RAM e temperatura", true))),
-            group("Atalhos do painel (botão circular)", listOf(
+            group("🎛  Atalhos do painel", listOf(
                 Opt("qa_ram", "Limpar RAM", "Limpeza de memória em um toque", true),
                 Opt("qa_cache", "Limpar cache", "Cache do sistema", true, true),
                 Opt("qa_ping", "Teste de ping", "Latência até o servidor escolhido", true),
@@ -273,7 +282,7 @@ class MainActivity : android.app.Activity() {
                 Opt("qa_bri", "Brilho rápido", "Alterna 30, 60 e 100%", true, true),
                 Opt("qa_dnd", "Não perturbe", "Liga e desliga durante o jogo", true),
                 Opt("qa_clock", "Clock máximo", "CPU, GPU e RAM (precisa de root)", true, true))),
-            group("Métricas", listOf(
+            group("📊  Métricas", listOf(
                 Opt("m_fps", "FPS", "Real do jogo com Shizuku", true),
                 Opt("m_cpuload", "Uso da CPU", "Percentual real", true, true),
                 Opt("m_gpu", "Uso da GPU", "Depende do aparelho", true, true),
@@ -389,13 +398,13 @@ class MainActivity : android.app.Activity() {
         c.put(txt("Um toque configura vários ajustes de uma vez. Depois você pode mexer em cada um.", 12f, DIM), 4)
         c.put(btn("🏆  Competitivo") { preset("Competitivo", 1,
             listOf("opt_ram", "opt_kill", "opt_dnd", "opt_wifi", "opt_awake", "opt_brightness", "opt_anim", "opt_blur", "opt_scan", "opt_res", "opt_mdata"),
-            listOf("opt_brlimit"), mapOf("resscale" to 85, "animscale" to 0, "hz" to 90, "ramthr" to 35)) }, 10)
+            listOf("opt_brlimit"), mapOf("resscale" to 85, "animscale" to 0, "hz" to (supportedHz().maxOrNull() ?: 60), "ramthr" to 35)) }, 10)
         c.put(btn("🎮  Casual", false) { preset("Casual", 0,
             listOf("opt_ram", "opt_dnd", "opt_wifi", "opt_awake"),
             listOf("opt_res", "opt_anim", "opt_blur", "opt_scan", "opt_mdata", "opt_brightness", "opt_brlimit"), mapOf("hz" to 0, "ramthr" to 30)) }, 8)
         c.put(btn("🔋  Economia", false) { preset("Economia", 2,
             listOf("opt_dnd", "opt_brlimit", "opt_loc", "opt_scan"),
-            listOf("opt_res", "opt_anim", "opt_ram", "opt_kill"), mapOf("bright" to 40, "hz" to 60)) }, 8)
+            listOf("opt_res", "opt_anim", "opt_ram", "opt_kill"), mapOf("bright" to 40, "hz" to (supportedHz().minOrNull() ?: 60))) }, 8)
         return c
     }
 
@@ -428,10 +437,15 @@ class MainActivity : android.app.Activity() {
         else -> "Shizuku sem root: em geral o Android nega a troca de clock, mas alguns aparelhos liberam alguns itens. O app tenta e mostra o resultado; o Diagnóstico mostra o que o seu aparelho aceita."
     }
 
+    @Suppress("DEPRECATION")
+    private fun supportedHz(): List<Int> = try {
+        windowManager.defaultDisplay.supportedModes.map { Math.round(it.refreshRate) }.distinct().sorted()
+    } catch (e: Exception) { listOf(60) }
+
     private fun hzSeg(into: LinearLayout) {
         into.put(txt("Taxa de atualização da tela", 13f, DIM), 12)
-        segRow(into, "hz", listOf(0 to "Auto", 60 to "60 Hz", 90 to "90 Hz"), 0)
-        into.put(txt("Em Auto, cada modo define a taxa. Exige Shizuku e suporte da tela.", 11f, DIM), 4)
+        segRow(into, "hz", listOf(0 to "Auto") + supportedHz().map { it to "$it Hz" }, 0)
+        into.put(txt("Em Auto, cada modo define a taxa. Este aparelho suporta: ${supportedHz().joinToString(" / ") { "$it Hz" }}. Exige Shizuku.", 11f, DIM), 4)
     }
 
     private fun rateSeg(into: LinearLayout) {

@@ -380,27 +380,36 @@ class OverlayService : Service() {
         } else hotSince = 0
     }
 
+    /** Monta o texto do monitor. Horizontal (padrão): uma linha compacta; vertical: uma métrica por linha. */
     private fun build(): String {
+        val hz = pf.on("mhoriz", true)
         val screenFps = frames.getAndSet(0) * 1000 / pf.int("mrate", 1000)
-        val l = ArrayList<String>(7)
-        l += "▸ ${Booster.MODES[pf.int("active", pf.int("mode", 0))]}"
-        if (pf.on("m_time", false)) l += "TEMPO ${fmtTime(SystemClock.elapsedRealtime() - sessionStart)}"
-        if (pf.on("m_fps")) l += if (realFps >= 0) "FPS  $realFps · mín ${if (minFps == Int.MAX_VALUE) realFps else minFps}" else "FPS* $screenFps (tela)"
-        if (pf.on("m_cpu")) l += "CPU  ${cpuMhz()} MHz"
-        if (pf.on("m_cpuload") && cpuPct >= 0) l += "CPU  $cpuPct%"
-        if (pf.on("m_gpu") && gpuPct >= 0) l += "GPU  $gpuPct%"
-        if (pf.on("m_ping")) l += "PING ${if (pingMs >= 0) "$pingMs ms" else "--"}"
-        if (pf.on("m_net")) l += "NET  ↓${rate(rxKb)} ↑${rate(txKb)}"
-        if (pf.on("m_ram")) l += "RAM  ${Booster.freeMb(this)} MB livres"
+        val l = ArrayList<String>(10)
+        fun add(short: String, long: String) { l += if (hz) short else long }
+        val mi = pf.int("active", pf.int("mode", 0))
+        if (!hz) l += "▸ ${Booster.MODES[mi]}"
+        if (pf.on("m_time", false)) { val t = fmtTime(SystemClock.elapsedRealtime() - sessionStart); add("⏱ $t", "TEMPO $t") }
+        if (pf.on("m_fps")) {
+            if (realFps >= 0) { val mn = if (minFps == Int.MAX_VALUE) realFps else minFps; add("FPS $realFps (mín $mn)", "FPS  $realFps · mín $mn") }
+            else add("FPS* $screenFps", "FPS* $screenFps (tela)")
+        }
+        if (pf.on("m_cpu")) { val f = cpuMhz(); add("${f}MHz", "CPU  $f MHz") }
+        if (pf.on("m_cpuload") && cpuPct >= 0) add("CPU $cpuPct%", "CPU  $cpuPct%")
+        if (pf.on("m_gpu") && gpuPct >= 0) add("GPU $gpuPct%", "GPU  $gpuPct%")
+        if (pf.on("m_ping")) { val ps = if (pingMs >= 0) "$pingMs ms" else "--"; add("PING $ps", "PING $ps") }
+        if (pf.on("m_net")) add("↓${rate(rxKb)} ↑${rate(txKb)}", "NET  ↓${rate(rxKb)} ↑${rate(txKb)}")
+        if (pf.on("m_ram")) { val mb = Booster.freeMb(this); add("RAM ${"%.1f".format(mb / 1024.0)}G", "RAM  $mb MB livres") }
         val tc = batTemp
         hot = pf.on("opt_temp") && tc >= pf.int("tempmax", 42)
-        if (pf.on("m_temp")) l += "TEMP $tc°C${if (hot) " ⚠" else ""}"
-        if (pf.on("m_bat")) l += "BAT  $batLevel%"
+        if (pf.on("m_temp")) add("$tc°C${if (hot) "⚠" else ""}", "TEMP $tc°C${if (hot) " ⚠" else ""}")
+        if (pf.on("m_bat")) add("🔋$batLevel%", "BAT  $batLevel%")
         if (pf.on("m_power", false)) {
             val ma = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) / 1000
-            l += "POT  ${"%.1f".format(Math.abs(ma) * batMv / 1_000_000.0)} W ($ma mA)"
+            val w = "%.1f".format(Math.abs(ma) * batMv / 1_000_000.0)
+            add("${w}W", "POT  $w W ($ma mA)")
         }
-        return if (pf.on("mhoriz", false)) l.joinToString("  ·  ") else l.joinToString("\n")
+        if (hz) l += "▸ ${arrayOf("EQ", "MAX", "BAT")[mi]}"
+        return if (hz) l.joinToString("  ·  ") else l.joinToString("\n")
     }
 
     private fun readBat(i: Intent) {
