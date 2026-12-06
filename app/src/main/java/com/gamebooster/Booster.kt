@@ -185,6 +185,8 @@ object Booster {
     private val safe = Regex("^[\\w./-]+$")
     private val sp = Regex("\\s+")
 
+    private val problem = Regex("exception|error|denied|unknown command|not supported|permission", RegexOption.IGNORE_CASE)
+
     fun isRoot(p: Prefs) = p.int("isroot", -1) == 1
     fun refreshRoot(p: Prefs) { p.set("isroot", if (Sh.exec("id -u").trim() == "0") 1 else 0) }
     fun clocksActive(p: Prefs) = clockSave != null || p.clockSaved.isNotEmpty()
@@ -310,19 +312,20 @@ for f in /proc/gpufreq/gpufreq_opp_freq /proc/ppm/policy/hard_userlimit_min_cpu_
         p.set("active", mode)
         val log = arrayListOf("Modo: ${MODES[mode]}")
         onStep?.invoke("Limpando memória…")
-        if (mode != 2 && p.on("opt_ram")) log += kill(c, pkg)
+        if (mode != 2 && p.on("opt_ram")) log += kill(c, pkg, Sh.ready()) // com Shizuku, sempre limpa só os apps mais pesados
         val nm = c.getSystemService(NotificationManager::class.java)
         if (mode != 2 && p.on("opt_dnd") && nm.isNotificationPolicyAccessGranted) {
             if (prevFilter == -1) prevFilter = nm.currentInterruptionFilter
             nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY); log += "Notificações bloqueadas"
         } else if (mode == 2) restoreDnd(c)
+        if (mode != 2 && p.on("opt_dnd") && !nm.isNotificationPolicyAccessGranted) log += "⚠ Não perturbe: permita o acesso pela etiqueta na tela inicial"
         if (p.on("opt_vol", false)) {
             val am = c.getSystemService(android.media.AudioManager::class.java)
             if (prevVol == -1) prevVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
             am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) * p.int("vol", 70) / 100, 0)
             log += "Volume de mídia em ${p.int("vol", 70)}%"
         }
-        if (!Sh.ready()) return (log + "Shizuku inativo: só otimizações básicas").joinToString("\n")
+        if (!Sh.ready()) return (log + "⚠ Shizuku inativo: só a limpeza de RAM e o Não perturbe foram aplicados. Abra o app Shizuku, toque em Iniciar e conceda a permissão aqui.").joinToString("\n")
 
         onStep?.invoke("Aplicando perfil do sistema…")
         if (snap == null) snap = readSnap(p)
@@ -367,7 +370,14 @@ for f in /proc/gpufreq/gpufreq_opp_freq /proc/ppm/policy/hard_userlimit_min_cpu_
                 changed += "res"; log += "Resolução ${size(ph.w, sc)}×${size(ph.h, sc)} ($sc%)"
             } else log += "Resolução: não foi possível ler a tela física"
         }
-        Sh.exec(cmd.joinToString("; "))
+        val out = Sh.exec(cmd.joinToString("; "))
+        Sh.lastError?.let { log += "⚠ Falha ao falar com o Shizuku: $it" }
+        out.lines().map { it.trim() }.filter { problem.containsMatchIn(it) }.take(3).forEach { log += "⚠ $it" }
+        if (pkg != null) { // confere o que o sistema realmente ficou usando
+            val v = Sh.exec("echo GM:\$(cmd game mode $pkg 2>&1 | head -n 1); echo LP:\$(settings get global low_power); echo PK:\$(settings get system peak_refresh_rate)")
+            fun f(k: String) = Regex("$k:(.*)").find(v)?.groupValues?.get(1)?.trim().orEmpty()
+            log += "Verificação → modo de jogo: ${f("GM")} · economia de bateria: ${f("LP")} · taxa máx: ${f("PK")}"
+        }
         onStep?.invoke("Ajustando desempenho…")
         if (mode == 1) { // clock máximo só no modo Desempenho máximo; nos outros modos o clock volta ao normal
             val clk = forceClocks(c, p, p.on("opt_cpu_max", false), p.on("opt_gpu_max", false), p.on("opt_ram_max", false))

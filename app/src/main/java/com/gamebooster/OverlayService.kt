@@ -232,7 +232,7 @@ class OverlayService : Service() {
     /** Painel do botão circular (opcional). */
     private fun fillPanel() {
         val pn = panel ?: return; pn.removeAllViews()
-        val act = pf.int("active", pf.int("mode", 0))
+        val act = pf.int("active", pf.int("mode", 1))
         pn.addView(title("MODOS DE OTIMIZAÇÃO"))
         pn.addView(rowOf(*Booster.MODES.indices.map { modeChip(it, act) }.toTypedArray()))
         val chips = ArrayList<View>()
@@ -279,7 +279,7 @@ class OverlayService : Service() {
     /** Esquerda: modos de desempenho (+ resolução e brilho). Direita: ferramentas. */
     private fun fillSide(s: Side) {
         val col = s.col; col.removeAllViews()
-        val act = pf.int("active", pf.int("mode", 0))
+        val act = pf.int("active", pf.int("mode", 1))
         fun full(v: View) = col.addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         if (s.left) {
             col.addView(title("DESEMPENHO"))
@@ -386,7 +386,7 @@ class OverlayService : Service() {
         val screenFps = frames.getAndSet(0) * 1000 / pf.int("mrate", 1000)
         val l = ArrayList<String>(10)
         fun add(short: String, long: String) { l += if (hz) short else long }
-        val mi = pf.int("active", pf.int("mode", 0))
+        val mi = pf.int("active", pf.int("mode", 1))
         if (!hz) l += "▸ ${Booster.MODES[mi]}"
         if (pf.on("m_time", false)) { val t = fmtTime(SystemClock.elapsedRealtime() - sessionStart); add("⏱ $t", "TEMPO $t") }
         if (pf.on("m_fps")) {

@@ -87,7 +87,7 @@ class MainActivity : android.app.Activity() {
     private fun icon(pkg: String): android.graphics.drawable.Drawable? = try {
         iconCache.getOrPut(pkg) { packageManager.getApplicationIcon(pkg) }.constantState?.newDrawable()?.mutate()
     } catch (e: Exception) { null }
-    private fun effMode(pkg: String) = p.int("mode_$pkg", -1).let { if (it < 0) p.int("mode", 0) else it }
+    private fun effMode(pkg: String) = p.int("mode_$pkg", -1).let { if (it < 0) p.int("mode", 1) else it }
 
     private fun row(o: Opt): View {
         val l = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
@@ -175,7 +175,7 @@ class MainActivity : android.app.Activity() {
 
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(24), dp(20), dp(4))
-            addView(txt("GAME SPACE", 24f, RED, true)); addView(txt("${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE}  ·  Modo ${Booster.MODES[p.int("mode", 0)]}", 12f, DIM)) })
+            addView(txt("GAME SPACE", 24f, RED, true)); addView(txt("${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE}  ·  Modo ${Booster.MODES[p.int("mode", 1)]}", 12f, DIM)) })
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(20)) }
         when (tab) { 0 -> home(body); 1 -> turbo(body); 2 -> tools(body); 3 -> monitor(body); else -> more(body) }
         if (animateNext) { animateIn(body); animateNext = false }
@@ -199,11 +199,12 @@ class MainActivity : android.app.Activity() {
         b.put(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, 4)
         b.put(turboButton(), 16)
         b.put(statusCard(), 14)
+        b.put(reportCard(), 14)
 
         val seg = LinearLayout(this).apply {
             background = shape(CARD, 14)
             Booster.MODES.forEachIndexed { i, n ->
-                val sel = p.int("mode", 0) == i
+                val sel = p.int("mode", 1) == i
                 addView(txt(n, 13f, Color.WHITE, sel).apply {
                     gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); if (sel) background = shape(RED, 14)
                     setOnClickListener { p.set("mode", i); Thread { Booster.apply(this@MainActivity, null, i, p) }.start(); render() } },
@@ -488,6 +489,20 @@ class MainActivity : android.app.Activity() {
             .setPositiveButton("OK") { _, _ -> p.protectedApps = apps.filterIndexed { i, _ -> sel[i] }.toSet(); render() }.show()
     }
 
+    private fun saveReport(title: String, msg: String) {
+        val t = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        p.setStr("last_report", "$title — $t\n$msg")
+    }
+
+    /** Mostra o que a última otimização aplicou (e o que falhou), para não ficar no escuro. */
+    private fun reportCard(): View {
+        val c = card("🧾  Última otimização")
+        val r = p.str("last_report")
+        c.put(txt(if (r.isEmpty()) "Ainda nenhuma. Toque em JOGAR ou em OTIMIZAR para ver aqui o que foi aplicado." else r, 12f,
+            if (r.contains("⚠")) Color.parseColor("#FFB74D") else DIM).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }, 8)
+        return c
+    }
+
     // ---------- animações ----------
     /** Entrada em cascata dos cartões ao abrir uma aba. */
     private fun animateIn(b: LinearLayout) {
@@ -500,7 +515,7 @@ class MainActivity : android.app.Activity() {
 
     /** Tela cheia animada (logo girando + etapas) enquanto otimiza; ao terminar, some e chama [done]. */
     private fun boostDialog(title: String, pkg: String?, work: ((String) -> Unit) -> String, done: (String) -> Unit) {
-        if (!p.on("opt_ui_anim", true)) { Thread { val r = work { }; runOnUiThread { done(r) } }.start(); return }
+        if (!p.on("opt_ui_anim", true)) { Thread { val r = try { work { } } catch (e: Throwable) { "⚠ Erro ao otimizar: ${e.message}" }; runOnUiThread { done(r) } }.start(); return }
         val d = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(BG); setPadding(dp(32), dp(32), dp(32), dp(32)) }
         col.addView(LogoView(this, true, true).apply { spinMs = 900 }, LinearLayout.LayoutParams(dp(150), dp(150)))
@@ -515,7 +530,7 @@ class MainActivity : android.app.Activity() {
         col.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(300).start()
         Thread {
             val t0 = SystemClock.elapsedRealtime()
-            val r = work { s -> runOnUiThread { st.text = s } }
+            val r = try { work { s -> runOnUiThread { st.text = s } } } catch (e: Throwable) { "⚠ Erro ao otimizar: ${e.message}" }
             val left = 1300 - (SystemClock.elapsedRealtime() - t0); if (left > 0) Thread.sleep(left)
             runOnUiThread {
                 runOnUiThread { st.text = "Pronto" }
@@ -525,7 +540,7 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun quickOptimize() = boostDialog("Otimizando", null, { upd -> upd("Limpando memória e cache…"); Booster.quick(this, p) }) { msg ->
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); render()
+        saveReport("Otimização rápida", msg); Toast.makeText(this, msg, Toast.LENGTH_LONG).show(); render()
     }
 
     // ---------- sistema (limpeza + rede) e mais ----------
@@ -601,6 +616,7 @@ class MainActivity : android.app.Activity() {
 
     private fun launch(pkg: String) {
         boostDialog(label(pkg), pkg, { upd -> Booster.apply(this, pkg, effMode(pkg), p) { upd(it) } }) { msg ->
+            saveReport(label(pkg), msg)
             startMonitor(pkg)
             packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -628,7 +644,7 @@ class MainActivity : android.app.Activity() {
 
     private fun modesDialog() {
         AlertDialog.Builder(this).setTitle("Modo de otimização")
-            .setSingleChoiceItems(Booster.MODES, p.int("mode", 0)) { d, i ->
+            .setSingleChoiceItems(Booster.MODES, p.int("mode", 1)) { d, i ->
                 p.set("mode", i); Thread { Booster.apply(this, null, i, p) }.start(); d.dismiss(); render() }.show()
     }
 

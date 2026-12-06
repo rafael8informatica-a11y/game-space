@@ -14,8 +14,11 @@ object Sh {
     fun onPerm(cb: () -> Unit) { try { Shizuku.addRequestPermissionResultListener { _, _ -> cb() } } catch (_: Throwable) {} }
 
     /** Executa vários comandos numa única chamada (junte-os com "; " para reduzir idas ao serviço). */
+    /** Último erro ao falar com o Shizuku (null se o último comando rodou normalmente). */
+    @Volatile var lastError: String? = null
+
     fun exec(cmd: String): String = try {
         val pr = newProc.invoke(null, arrayOf("sh", "-c", "($cmd) 2>&1"), null, null) as Process
-        val out = pr.inputStream.bufferedReader().readText(); pr.waitFor(); pr.destroy(); out
-    } catch (e: Throwable) { "" }
+        val out = pr.inputStream.bufferedReader().readText(); pr.waitFor(); pr.destroy(); lastError = null; out
+    } catch (e: Throwable) { val x = e.cause ?: e; lastError = "${x.javaClass.simpleName}: ${x.message ?: ""}"; "" }
 }
